@@ -1,0 +1,114 @@
+# Reference
+
+## Options
+
+| Option | Default | What it does |
+|---|---|---|
+| `--dir` | `.` | Folder of Terraform files to scan |
+| `--jump` | `minor` | Largest upgrade to look for: `patch`, `minor` or `major` (one major at a time) |
+| `--show CHART` | | Print one chart's pull request text (`all` for every chart) |
+| `--details` | off | Files, full addresses, and why a chart was skipped |
+| `--first PARTS` | | Stacks to upgrade first, by a part of their path, e.g. `stage` |
+| `--soak` | `72h` | How long the first stacks run a version before the rest get it |
+| `--ai` | off | Add Claude's risk assessment |
+| `--open-prs` | off | Open one pull request per upgrade |
+| `--base` | `main` | Branch the pull requests start from |
+| `--remote` | `origin` | Remote to push branches to |
+
+## Pull requests
+
+`--open-prs` needs `git`, a logged-in `gh`, and no uncommitted changes. Each
+pull request changes only the version line and carries the full report. A branch
+that was already pushed isn't opened again. Branches start with `preamend/`.
+
+## Where the version comes from
+
+| In your Terraform | What changes |
+|---|---|
+| `version = "1.2.3"` in the `helm_release` | That line |
+| `version = var.x`, and a module call passes `x` | The module call, so each stack gets its own pull request |
+| `version = var.x`, and nothing passes it | The variable's default |
+| `try(var.x.version, "1.2.3")` | The fallback, unless something in the codebase sets `x` |
+| `version = var.argocd.version`, or `local.x` | The value inside the object, wherever it's written |
+| A wrapper module with `chart`, `repository` and `chart_version` | `chart_version`, never the module's own `version` |
+
+The chart and repository can come from a variable or a local too. A shared
+module is upgraded in every stack that uses it, and the pull request lists
+them. A module nothing in the folder uses is shown as `unknown`: check who uses
+it before you merge.
+
+Known wrapper modules include `aws-ia/eks-blueprints-addon` and
+`cloudposse/helm-release`. A module from elsewhere that picks its own chart
+version inside isn't visible to preamend.
+
+Charts can come from HTTP repositories and public OCI registries.
+
+## Which settings are checked
+
+Values in `set`, `set_sensitive` and `values = [...]`. In `values`, preamend
+reads:
+
+- YAML text, with or without `${...}` in it
+- `yamlencode({...})`, including `merge(...)`
+- `file(...)` and `templatefile(...)` inside the scanned folder
+- any of these behind a `local`, a condition, `concat` or `compact`
+- any of these behind a variable: what each module call passes, the variable's
+  default, or what `.tfvars` files set
+
+When an upgrade changes only some stacks, only those stacks' settings are
+checked. A variable nothing in the folder sets is listed as not read.
+
+It needs only the names of your settings, and never prints what you set them to.
+
+**A setting is reported when** the old chart used it and the new one has it
+neither in its defaults nor in its templates. Subcharts are checked the same
+way. When a template hands a whole group of settings on, preamend can't tell
+which ones are used, so it stays quiet. That means few false alarms, but it can
+miss some.
+
+What it can't read is listed under "Not checked" in the report, and the table
+says "partly checked".
+
+## CRDs
+
+Helm installs the CRDs in a chart's `crds/` folder on the first install and
+never updates them. preamend compares them between the two versions, ignoring
+help texts, and lists what's new or changed. CRDs that a chart keeps in its
+templates aren't listed: Helm updates those itself.
+
+It can't tell whether something else already manages the CRDs. If so, skip that
+part of the report. CRDs of a subchart that's turned off aren't listed, but
+`helm show crds` prints them too.
+
+## Release notes
+
+preamend reads the notes in the chart repository, and the GitHub releases of the
+projects the chart names. It quotes lines about breaking changes as they are, so
+read the full notes too.
+
+GitHub allows 60 requests an hour without a token. For more:
+
+```bash
+GITHUB_TOKEN=$(gh auth token) preamend --dir infra
+```
+
+The token is only sent to `api.github.com`.
+
+## How stage-first works
+
+This applies to a shared module whose stacks all take the variable's default.
+
+1. **First pull request.** Adds `chart_version = "NEW" # preamend: stage-first`
+   to the module call of each stack whose path contains `stage`.
+2. **Waiting.** Later runs show how long stage has had the version, counted
+   from that line's commit on the base branch.
+3. **Second pull request.** Raises the default to the version stage ran and
+   removes the marked lines. Stage's plan doesn't change.
+
+preamend only removes lines that carry its marker.
+
+## `--ai`
+
+Sends the findings, the names of the values you set (not their contents) and
+the release notes to Claude. Sign in with `ant auth login` or set
+`ANTHROPIC_API_KEY`. It makes one request per upgrade.

@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1026 246" width="1026" height="246" role="img" aria-label="preamend output in a terminal">
+<rect width="1026" height="246" rx="10" fill="#0d1117" stroke="#30363d"/>
+<circle cx="24" cy="22" r="6" fill="#ff5f57"/>
+<circle cx="44" cy="22" r="6" fill="#febc2e"/>
+<circle cx="64" cy="22" r="6" fill="#28c840"/>
+<g font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="14" xml:space="preserve">
+<text x="24.0" y="66" fill="#7ee787" textLength="16.9">$ </text>
+<text x="40.9" y="66" fill="#f0f6fc" textLength="354.1">preamend --dir examples/shop --first stage</text>
+<text x="24.0" y="88" fill="#8b949e" textLength="581.7">CHART              NOW      NEW      FIRST   THEN               CHECK</text>
+<text x="24.0" y="110" fill="#e6edf3" textLength="539.5">external-secrets   0.9.13   0.20.4   -       3 stacks           </text>
+<text x="563.5" y="110" fill="#ffa657" textLength="269.8">0.9 → 0.20 can break (0.x chart)</text>
+<text x="833.3" y="110" fill="#e6edf3" textLength="168.6">, 8 defaults removed</text>
+<text x="24.0" y="132" fill="#e6edf3" textLength="539.5">ingress-nginx      4.9.1    4.15.1   stage   prod-eu, prod-us   </text>
+<text x="563.5" y="132" fill="#ffa657" textLength="269.8">1 of your settings stops working</text>
+<text x="24.0" y="154" fill="#e6edf3" textLength="682.8">podinfo            6.5.4    6.17.0   -       stage              1 default removed</text>
+<text x="24.0" y="198" fill="#8b949e" textLength="109.6">Up to date: 0</text>
+<text x="24.0" y="220" fill="#8b949e" textLength="202.3">Read one: --show podinfo</text>
+</g>
+</svg>
