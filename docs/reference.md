@@ -8,6 +8,7 @@
 | `--jump` | `minor` | Largest upgrade to look for: `patch`, `minor` or `major` (one major at a time) |
 | `--show CHART` | | Print one chart's pull request text (`all` for every chart) |
 | `--details` | off | Files, full addresses, and why a chart was skipped |
+| `--against REF` | | Check the chart versions changed since this branch or commit, instead of looking for new ones. With `--show all`, prints one Markdown comment |
 | `--first PARTS` | | Stacks to upgrade first, by a part of their path, e.g. `stage` |
 | `--soak` | `72h` | How long the first stacks run a version before the rest get it |
 | `--ai` | off | Add Claude's risk assessment |
@@ -20,6 +21,19 @@
 `--open-prs` needs `git`, a logged-in `gh`, and no uncommitted changes. Each
 pull request changes only the version line and carries the full report. A branch
 that was already pushed isn't opened again. Branches start with `preamend/`.
+
+## Checking someone else's pull request
+
+The GitHub Action keeps one comment on the pull request up to date, and also
+puts the report in the run's summary. Its inputs are `dir` (default `.`) and
+`token` (default: the job's own token). It expects the `pull_request` event and
+a plain `actions/checkout`.
+
+Pull requests from forks get a token that can't comment, so their report is only
+in the summary. Don't switch to `pull_request_target` to work around that.
+
+Charts that a pull request adds or removes aren't checked, and neither is a
+release that moves to a different chart.
 
 ## Where the version comes from
 
@@ -66,8 +80,19 @@ way. When a template hands a whole group of settings on, preamend can't tell
 which ones are used, so it stays quiet. That means few false alarms, but it can
 miss some.
 
+A setting you only turned off (`false`) is listed separately. Losing it usually
+changes nothing, but what it turned off may now always be on.
+
 What it can't read is listed under "Not checked" in the report, and the table
 says "partly checked".
+
+## Downloads
+
+Charts are kept in your user cache folder (`~/Library/Caches/preamend` on a Mac,
+`~/.cache/preamend` on Linux), so each chart version is downloaded once.
+Repository indexes are downloaded again only when they changed, if the server
+supports that. Files unused for 30 days are removed. It's safe to delete the
+folder.
 
 ## CRDs
 

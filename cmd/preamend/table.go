@@ -87,6 +87,11 @@ func check(r upgrade.Report) string {
 		if len(r.OverridesGone) == 1 {
 			s = "1 of your settings stops working"
 		}
+	case len(r.OffGone) > 0:
+		s = fmt.Sprintf("%d settings you turned off are gone", len(r.OffGone))
+		if len(r.OffGone) == 1 {
+			s = "1 setting you turned off is gone"
+		}
 	case len(r.Removed) > 0:
 		s = fmt.Sprintf("%d defaults removed", len(r.Removed))
 	case len(r.Changed) > 0:
@@ -111,7 +116,7 @@ func check(r upgrade.Report) string {
 		}
 	}
 	if len(warn) > 0 {
-		if len(r.OverridesGone)+len(r.Removed) > 0 {
+		if len(r.OverridesGone)+len(r.OffGone)+len(r.Removed) > 0 {
 			warn = append(warn, s)
 		}
 		s = strings.Join(warn, ", ")

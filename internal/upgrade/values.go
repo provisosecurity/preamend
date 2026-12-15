@@ -14,8 +14,9 @@ import (
 
 // valueKeys returns the dotted names of the settings in r's values = [...],
 // and what it couldn't read ("var.values"). Only names are needed, so a
-// setting whose value is a variable still counts.
-func (c *codebase) valueKeys(r Release) (keys, unread []string) {
+// setting whose value is a variable still counts. on are the keys that aren't
+// plainly false.
+func (c *codebase) valueKeys(r Release) (keys, on, unread []string) {
 	file := filepath.Join(c.root, r.ResourceRel) // r.File may be where the version is set
 	w := c.walk(filepath.Dir(file), callsOf(r))
 	for _, b := range w.f.files[file].Blocks {
@@ -30,7 +31,7 @@ func (c *codebase) valueKeys(r Release) (keys, unread []string) {
 	}
 	slices.Sort(w.keys)
 	slices.Sort(w.unread)
-	return slices.Compact(w.keys), slices.Compact(w.unread)
+	return slices.Compact(w.keys), w.on, slices.Compact(w.unread)
 }
 
 func (c *codebase) walk(dir string, only func(moduleCall) bool) *valuesWalk {
@@ -68,6 +69,14 @@ type valuesWalk struct {
 	only         func(moduleCall) bool // the calls to follow a variable to; nil for all
 	steps        int
 	keys, unread []string
+	on           []string // keys that aren't plainly false
+}
+
+func (w *valuesWalk) add(key string, off bool) {
+	w.keys = append(w.keys, key)
+	if !off {
+		w.on = append(w.on, key)
+	}
 }
 
 // callsOf picks the module calls an upgrade of r changes, so a setting of
@@ -394,7 +403,7 @@ func (w *valuesWalk) node(prefix string, n *yaml.Node, depth int) {
 	}
 	if n.Kind != yaml.MappingNode || len(n.Content) == 0 || depth > maxFollow {
 		if prefix != "" {
-			w.keys = append(w.keys, prefix)
+			w.add(prefix, n.ShortTag() == "!!bool" && strings.EqualFold(n.Value, "false"))
 		}
 		return
 	}
@@ -423,13 +432,13 @@ func (w *valuesWalk) object(prefix string, e hclsyntax.Expression, depth int) {
 	switch x := e.(type) {
 	case *hclsyntax.ObjectConsExpr:
 		if len(x.Items) == 0 && prefix != "" {
-			w.keys = append(w.keys, prefix)
+			w.add(prefix, false)
 		}
 		for _, it := range x.Items {
 			k, ok := staticKey(it.KeyExpr)
 			if !ok {
 				if prefix != "" {
-					w.keys = append(w.keys, prefix)
+					w.add(prefix, false)
 				} else {
 					w.unread = append(w.unread, "a setting whose name is computed")
 				}
@@ -451,7 +460,8 @@ func (w *valuesWalk) object(prefix string, e hclsyntax.Expression, depth int) {
 		}
 	}
 	if prefix != "" {
-		w.keys = append(w.keys, prefix) // set, whatever its value is
+		val, diags := e.Value(nil)
+		w.add(prefix, !diags.HasErrors() && val.IsKnown() && !val.IsNull() && val.Type() == cty.Bool && val.False())
 		return
 	}
 	w.cant(e)

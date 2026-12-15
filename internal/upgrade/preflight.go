@@ -28,6 +28,13 @@ type Report struct {
 	// OverridesGone are set names this release overrides that the new chart
 	// no longer has: the override silently stops doing anything.
 	OverridesGone []string
+	// OffGone are the ones the release only turned off. Often that changes
+	// nothing, but what they turned off may now always be on.
+	OffGone []string
+
+	// Existing marks a change someone else made, such as Renovate's pull
+	// request: Markdown then describes it instead of proposing it.
+	Existing bool
 
 	// Helm installs the CRDs in a chart's crds folder once and never again,
 	// so an upgrade leaves these for a person to apply.
@@ -173,13 +180,18 @@ func diffValues(rep *Report, from, to *chart) {
 	// new one doesn't.
 	seen := map[string]bool{}
 	for _, name := range settings {
+		off := slices.Contains(rep.Release.Off, name)
 		name, _, _ = strings.Cut(name, "[") // items of a list have no name
 		if name = strings.TrimSuffix(name, "."); name == "" || seen[name] {
 			continue
 		}
 		seen[name] = true
 		if from.clearlyWorks(name) && !to.works(name) {
-			rep.OverridesGone = append(rep.OverridesGone, name)
+			if off {
+				rep.OffGone = append(rep.OffGone, name)
+			} else {
+				rep.OverridesGone = append(rep.OverridesGone, name)
+			}
 		}
 	}
 }
@@ -314,57 +326,12 @@ func jumpOf(from, to string) string {
 // Markdown renders the report as a pull request body.
 func (r Report) Markdown() string {
 	var b strings.Builder
-	rel := r.Release
-	file := rel.Rel
-	if file == "" {
-		file = rel.File
+	if r.Existing {
+		r.existingHeader(&b)
+	} else {
+		r.header(&b)
+		b.WriteString("## Pre-flight\n\n")
 	}
-	fmt.Fprintf(&b, "Upgrades the **%s** chart from **%s** to **%s**", rel.Chart, r.From, r.To)
-	if r.AppFrom != "" && r.AppTo != "" && r.AppFrom != r.AppTo {
-		fmt.Fprintf(&b, ", app %s to %s", r.AppFrom, r.AppTo)
-	}
-	switch {
-	case len(r.StageCalls) > 0:
-		r.stageHeader(&b)
-	case r.Promoted != nil:
-		r.promoteHeader(&b, file)
-	case rel.Pin != nil:
-		fmt.Fprintf(&b, ". Only `%s` in `%s` changes; the release is in `%s`.\n\n", rel.Pin, file, rel.ResourceRel)
-	case rel.VersionVar == "":
-		key := "version"
-		if rel.Wrapper {
-			key = rel.VersionKey
-		}
-		fmt.Fprintf(&b, ". Only the `%s` line in `%s` changes.\n\n", key, file)
-	case rel.PinModule != "":
-		fmt.Fprintf(&b, ". Only `%s` in `module.%s` (`%s`) changes; the release is in `%s`.\n\n", rel.VersionVar, rel.PinModule, file, rel.ResourceRel)
-	default:
-		fmt.Fprintf(&b, ". Only the default of `var.%s` in `%s` changes; the release is in `%s`.\n\n", rel.VersionVar, file, rel.ResourceRel)
-	}
-	switch where := rel.Where(); {
-	case len(r.StageCalls) > 0 || r.Promoted != nil:
-		// The headers above say where.
-	case len(where) == 0:
-		res := rel.ResourceRel
-		if res == "" {
-			res = file
-		}
-		fmt.Fprintf(&b, "No local module call loads `%s`, so the full address of `%s` is unknown. Check which stacks use this module before merging.\n\n", filepath.Dir(res)+"/", rel.Address())
-	case len(where) == 1:
-		fmt.Fprintf(&b, "Upgrades %s.\n\n", where[0])
-	default:
-		fmt.Fprintf(&b, "This one line upgrades **%d releases**:\n\n", len(where))
-		for _, w := range where {
-			fmt.Fprintf(&b, "- %s\n", w)
-		}
-		b.WriteString("\n")
-	}
-
-	if len(rel.Shared) > 0 {
-		fmt.Fprintf(&b, "**The same line also sets the version of %s.** Check that %s exists there too.\n\n", strings.Join(rel.Shared, ", "), r.To)
-	}
-
-	b.WriteString("## Pre-flight\n\n")
 	if r.ZeroX() != "" {
 		fmt.Fprintf(&b, "**This chart is still on 0.x, where a new minor version can break things: %s to %s.** Read its release notes for the versions in between before merging.\n\n", r.From, r.To)
 	}
@@ -380,6 +347,13 @@ func (r Report) Markdown() string {
 	if len(r.OverridesGone) > 0 {
 		b.WriteString("**These overrides would stop working**, because the new chart has no such value:\n\n")
 		for _, k := range r.OverridesGone {
+			fmt.Fprintf(&b, "- `%s`\n", k)
+		}
+		b.WriteString("\n")
+	}
+	if len(r.OffGone) > 0 {
+		b.WriteString("**Settings you turned off are gone.** Usually that's fine, but check that the new chart doesn't always do what they turned off:\n\n")
+		for _, k := range r.OffGone {
 			fmt.Fprintf(&b, "- `%s`\n", k)
 		}
 		b.WriteString("\n")
@@ -406,6 +380,72 @@ func (r Report) Markdown() string {
 	list(&b, "Not checked", r.Skipped)
 
 	return b.String()
+}
+
+// header says what the pull request changes and where that takes effect.
+func (r Report) header(b *strings.Builder) {
+	rel := r.Release
+	file := rel.Rel
+	if file == "" {
+		file = rel.File
+	}
+	fmt.Fprintf(b, "Upgrades the **%s** chart from **%s** to **%s**", rel.Chart, r.From, r.To)
+	if r.AppFrom != "" && r.AppTo != "" && r.AppFrom != r.AppTo {
+		fmt.Fprintf(b, ", app %s to %s", r.AppFrom, r.AppTo)
+	}
+	switch {
+	case len(r.StageCalls) > 0:
+		r.stageHeader(b)
+	case r.Promoted != nil:
+		r.promoteHeader(b, file)
+	case rel.Pin != nil:
+		fmt.Fprintf(b, ". Only `%s` in `%s` changes; the release is in `%s`.\n\n", rel.Pin, file, rel.ResourceRel)
+	case rel.VersionVar == "":
+		key := "version"
+		if rel.Wrapper {
+			key = rel.VersionKey
+		}
+		fmt.Fprintf(b, ". Only the `%s` line in `%s` changes.\n\n", key, file)
+	case rel.PinModule != "":
+		fmt.Fprintf(b, ". Only `%s` in `module.%s` (`%s`) changes; the release is in `%s`.\n\n", rel.VersionVar, rel.PinModule, file, rel.ResourceRel)
+	default:
+		fmt.Fprintf(b, ". Only the default of `var.%s` in `%s` changes; the release is in `%s`.\n\n", rel.VersionVar, file, rel.ResourceRel)
+	}
+	switch where := rel.Where(); {
+	case len(r.StageCalls) > 0 || r.Promoted != nil:
+		// The headers above say where.
+	case len(where) == 0:
+		res := rel.ResourceRel
+		if res == "" {
+			res = file
+		}
+		fmt.Fprintf(b, "No local module call loads `%s`, so the full address of `%s` is unknown. Check which stacks use this module before merging.\n\n", filepath.Dir(res)+"/", rel.Address())
+	case len(where) == 1:
+		fmt.Fprintf(b, "Upgrades %s.\n\n", where[0])
+	default:
+		fmt.Fprintf(b, "This one line upgrades **%d releases**:\n\n", len(where))
+		for _, w := range where {
+			fmt.Fprintf(b, "- %s\n", w)
+		}
+		b.WriteString("\n")
+	}
+
+	if len(rel.Shared) > 0 {
+		fmt.Fprintf(b, "**The same line also sets the version of %s.** Check that %s exists there too.\n\n", strings.Join(rel.Shared, ", "), r.To)
+	}
+}
+
+// existingHeader names a change that's already in someone's pull request.
+func (r Report) existingHeader(b *strings.Builder) {
+	fmt.Fprintf(b, "### %s %s → %s\n\n", r.Release.Chart, r.From, r.To)
+	if r.AppFrom != "" && r.AppTo != "" && r.AppFrom != r.AppTo {
+		fmt.Fprintf(b, "The app goes from %s to %s.\n\n", r.AppFrom, r.AppTo)
+	}
+	where := r.Release.Where()
+	if len(where) == 0 {
+		where = []string{"`" + r.Release.Address() + "` in `" + r.Release.ResourceRel + "`"}
+	}
+	list(b, "Changes", where)
 }
 
 // crdSection lists the CRDs to apply by hand, and how.

@@ -34,6 +34,8 @@ type Release struct {
 	// ValuesUnread says which parts of it preamend couldn't read.
 	ValueKeys    []string
 	ValuesUnread []string
+	// Off are the settings above that are plainly false wherever they're set.
+	Off []string
 	// When the release reads its version from a variable, VersionVar is
 	// the variable's name, and File, Rel and VersionAt point at the line
 	// that sets it: a module call's argument (PinModule is the call's name)
@@ -67,6 +69,7 @@ type Release struct {
 	// fallbackVars are the variables that would replace a value read from
 	// try(var.X..., "fallback"), if a module call sets them.
 	fallbackVars []string
+	setOn        []string // SetNames that aren't plainly false
 
 	// Scan looks these up when they aren't plain strings. why is the skip
 	// reason if it can't.
@@ -459,7 +462,13 @@ func Scan(dir string) ([]Release, []Skip, error) {
 				out[i].Shared = append(out[i].Shared, "`"+out[j].Address()+"` in `"+out[j].ResourceRel+"`")
 			}
 		}
-		out[i].ValueKeys, out[i].ValuesUnread = c.valueKeys(out[i])
+		var on []string
+		out[i].ValueKeys, on, out[i].ValuesUnread = c.valueKeys(out[i])
+		for _, k := range slices.Concat(out[i].SetNames, out[i].ValueKeys) {
+			if !slices.Contains(on, k) && !slices.Contains(out[i].setOn, k) {
+				out[i].Off = append(out[i].Off, k)
+			}
+		}
 	}
 	slices.SortStableFunc(skips, func(a, b Skip) int { return cmp.Or(cmp.Compare(a.Rel, b.Rel), a.Line-b.Line) })
 	slices.SortStableFunc(out, func(a, b Release) int {
@@ -497,7 +506,7 @@ func readReleases(file string, src []byte, body *hclsyntax.Body) (out []Release,
 			continue
 		}
 		chart, repo, version := args["chart"], args["repository"], args[key]
-		r.SetNames = setNames(src, b.Body)
+		r.SetNames, r.setOn = setNames(src, b.Body)
 		r.Chart, r.chartRef = r.follow(chart)
 		r.Repository, r.repoRef = r.follow(repo)
 		if v := r.orFallback(version); v.ok {
@@ -560,25 +569,54 @@ func (r *Release) follow(a attr) (string, hclsyntax.Expression) {
 }
 
 // setNames are the names in set { name = ... } blocks and, as Helm
-// provider 3 writes them, set = [{ name = ... }] lists.
-func setNames(src []byte, b *hclsyntax.Body) (out []string) {
+// provider 3 writes them, set = [{ name = ... }] lists. on are the ones whose
+// value isn't plainly false.
+func setNames(src []byte, b *hclsyntax.Body) (names, on []string) {
+	add := func(name, value hclsyntax.Expression) {
+		n := readAttr(src, name).plain
+		if n == "" {
+			return
+		}
+		names = append(names, n)
+		if !isFalse(value) {
+			on = append(on, n)
+		}
+	}
 	for _, in := range b.Blocks {
 		if a := in.Body.Attributes["name"]; a != nil && (in.Type == "set" || in.Type == "set_sensitive") {
-			if n := readAttr(src, a.Expr).plain; n != "" {
-				out = append(out, n)
+			var value hclsyntax.Expression
+			if v := in.Body.Attributes["value"]; v != nil {
+				value = v.Expr
 			}
+			add(a.Expr, value)
 		}
 	}
 	for _, k := range []string{"set", "set_sensitive"} {
 		if a := b.Attributes[k]; a != nil {
-			eachItem(a.Expr, func(key string, v hclsyntax.Expression) {
-				if n := readAttr(src, v).plain; key == "name" && n != "" {
-					out = append(out, n)
+			_ = hclsyntax.VisitAll(a.Expr, func(n hclsyntax.Node) hcl.Diagnostics {
+				if o, ok := n.(*hclsyntax.ObjectConsExpr); ok {
+					if name, _ := item(o, "name"); name != nil {
+						value, _ := item(o, "value")
+						add(name, value)
+					}
 				}
+				return nil
 			})
 		}
 	}
-	return out
+	return names, on
+}
+
+// isFalse reports whether e is false or "false", which set treats alike.
+func isFalse(e hclsyntax.Expression) bool {
+	if e == nil {
+		return false
+	}
+	v, diags := e.Value(nil)
+	if diags.HasErrors() || v.IsNull() || !v.IsKnown() {
+		return false
+	}
+	return v.Type() == cty.Bool && v.False() || v.Type() == cty.String && v.AsString() == "false"
 }
 
 // setsChartVersion reports whether a chart version is set anywhere in b.

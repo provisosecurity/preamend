@@ -5,6 +5,7 @@
 //
 //	preamend --dir infra                       # list upgrades and pre-flight findings
 //	preamend --dir infra --show argo-cd        # print one chart's pull request body
+//	preamend --dir infra --against main        # what the versions changed on this branch break
 //	preamend --dir infra --details             # files, addresses and reasons
 //	preamend --dir infra --ai                  # add Claude's risk assessment
 //	preamend --dir infra --ai --open-prs       # open one pull request per upgrade
@@ -58,6 +59,7 @@ func run(args []string) error {
 	remote := fs.String("remote", "origin", "--open-prs: remote to push branches to")
 	show := fs.String("show", "", "print the pull request body for one chart, by name (or \"all\")")
 	details := fs.Bool("details", false, "print files, full addresses and reasons instead of the table")
+	against := fs.String("against", "", "check the chart versions changed since this branch or commit, instead of looking for new ones")
 	firstFlag := fs.String("first", "", "comma-separated stack path parts (e.g. stage) whose shared-module upgrades go first")
 	soak := fs.Duration("soak", 72*time.Hour, "how long the first stacks run a version before preamend promotes it to the rest")
 	showVersion := fs.Bool("version", false, "print the version")
@@ -78,6 +80,9 @@ func run(args []string) error {
 	if !versions.ValidJump(*jump) {
 		return fmt.Errorf("--jump %q: want patch, minor or major", *jump)
 	}
+	if *against != "" && (*openPRs || *firstFlag != "" || *details) {
+		return errors.New("--against can't be combined with --open-prs, --first or --details")
+	}
 	root, err := filepath.Abs(*dir)
 	if err != nil {
 		return err
@@ -89,7 +94,7 @@ func run(args []string) error {
 	if *details {
 		defer printSkips(skips)
 	}
-	if len(releases) == 0 {
+	if len(releases) == 0 && *against == "" {
 		fmt.Println("No helm_release with a plain chart, repository and version found.")
 		if len(skips) > 0 && !*details {
 			fmt.Printf("Not checked: %s (--details says why).\n", skipCounts(skips))
@@ -103,7 +108,7 @@ func run(args []string) error {
 	names := shortNames(stacks)
 	if *show != "" && *show != "all" {
 		releases = slices.DeleteFunc(releases, func(r upgrade.Release) bool { return r.Chart != *show && r.Name != *show })
-		if len(releases) == 0 {
+		if len(releases) == 0 && *against == "" {
 			return fmt.Errorf("--show %s: no chart with that name", *show)
 		}
 	}
@@ -127,6 +132,13 @@ func run(args []string) error {
 	var assessor upgrade.Assessor
 	if *ai {
 		assessor = upgrade.NewClaudeAssessor()
+	}
+	if cache, err := os.UserCacheDir(); err == nil {
+		client.CacheDir = filepath.Join(cache, "preamend")
+		client.CleanCache()
+	}
+	if *against != "" {
+		return checkAgainst(ctx, root, *against, releases, client, assessor, names, *show != "")
 	}
 	var git *gitRepo
 	if *openPRs {
@@ -363,6 +375,9 @@ func summary(r upgrade.Report) string {
 	}
 	if n := len(r.OverridesGone); n > 0 {
 		parts = append(parts, fmt.Sprintf("%d override(s) would stop working: %s", n, strings.Join(r.OverridesGone, ", ")))
+	}
+	if n := len(r.OffGone); n > 0 {
+		parts = append(parts, fmt.Sprintf("%d setting(s) you turned off are gone: %s", n, strings.Join(r.OffGone, ", ")))
 	}
 	if n := len(r.CRDsNew) + len(r.CRDsChanged); n > 0 {
 		parts = append(parts, fmt.Sprintf("%d CRD(s) to apply yourself", n))

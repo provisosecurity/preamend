@@ -107,6 +107,7 @@ func assessPrompt(r Report, notes string) string {
 	}
 	fmt.Fprintf(&b, "Values this release overrides: %s\n", strings.Join(append(slices.Clone(r.Release.SetNames), r.Release.ValueKeys...), ", "))
 	fmt.Fprintf(&b, "Overrides the new chart no longer has: %s\n", strings.Join(r.OverridesGone, ", "))
+	fmt.Fprintf(&b, "Overrides set to false that the new chart no longer has: %s\n", strings.Join(r.OffGone, ", "))
 	fmt.Fprintf(&b, "CRDs Helm won't install or update: %s\n", strings.Join(append(slices.Clone(r.CRDsNew), r.CRDsChanged...), ", "))
 	fmt.Fprintf(&b, "Default values removed: %s\n", strings.Join(r.Removed, ", "))
 	fmt.Fprintf(&b, "Default values added: %s\n", strings.Join(r.Added, ", "))

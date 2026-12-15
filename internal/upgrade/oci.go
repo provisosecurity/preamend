@@ -237,15 +237,17 @@ func (r *ociRepo) blob(ctx context.Context, digest string, limit int64) ([]byte,
 	if !ok {
 		return nil, fmt.Errorf("blob %s: only sha256 digests are supported", digest)
 	}
-	b, _, err := r.get(ctx, "/v2/"+r.name+"/blobs/"+digest, "", limit)
-	if err != nil {
-		return nil, err
-	}
-	sum := sha256.Sum256(b)
-	if hex.EncodeToString(sum[:]) != want {
-		return nil, fmt.Errorf("blob %s: content doesn't match its digest", digest)
-	}
-	return b, nil
+	return r.c.once("blob "+digest, func() ([]byte, error) {
+		b, _, err := r.get(ctx, "/v2/"+r.name+"/blobs/"+digest, "", limit)
+		if err != nil {
+			return nil, err
+		}
+		sum := sha256.Sum256(b)
+		if hex.EncodeToString(sum[:]) != want {
+			return nil, fmt.Errorf("blob %s: content doesn't match its digest", digest)
+		}
+		return b, nil
+	})
 }
 
 // describe fills a version's app version, description, annotations and

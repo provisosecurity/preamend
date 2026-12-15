@@ -1,0 +1,25 @@
+name: preamend
+description: Comments on pull requests that change a Helm chart's version in Terraform, with what the change breaks
+branding: {icon: alert-triangle, color: orange}
+inputs:
+  dir:
+    description: Folder of Terraform files to scan
+    default: .
+  token:
+    description: Token to comment with; needs pull-requests write
+    default: ${{ github.token }}
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-go@v7
+      with:
+        go-version-file: ${{ github.action_path }}/go.mod
+        cache: false
+    - shell: bash
+      run: |
+        go build -C "$GITHUB_ACTION_PATH" -o "$RUNNER_TEMP/preamend" ./cmd/preamend
+        "$GITHUB_ACTION_PATH/scripts/comment.sh" "$RUNNER_TEMP/preamend"
+      env:
+        DIR: ${{ inputs.dir }}
+        GH_TOKEN: ${{ inputs.token }}
+        PR: ${{ github.event.pull_request.number }}

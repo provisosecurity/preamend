@@ -63,10 +63,28 @@ and it upgrades the rest to the version stage ran.
 skipped and why, and `--ai` adds a risk rating from Claude. All options and
 everything preamend can read are in the [reference](docs/reference.md).
 
-## preamend or Renovate?
+## Use it with Renovate
 
-Renovate updates everything in your repository, but doesn't check your settings
-against the new chart. preamend does, and only for Helm charts in Terraform.
+Renovate opens the pull request, and preamend comments on it with what breaks.
+It works for pull requests from anyone, not only from Renovate. Add
+`.github/workflows/preamend.yml`:
+
+```yaml
+on:
+  pull_request:
+    paths: ["**.tf"]
+permissions:
+  contents: read
+  pull-requests: write
+jobs:
+  preamend:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: provisosecurity/preamend@v0.2.0
+```
+
+On your own machine, `preamend --against main` checks the current branch.
 
 ## How well it works
 

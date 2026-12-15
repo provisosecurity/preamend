@@ -2,6 +2,7 @@ package upgrade
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -29,6 +30,7 @@ type ChartVersion struct {
 	Deprecated  bool              `yaml:"deprecated"`
 	Home        string            `yaml:"home"`
 	Sources     []string          `yaml:"sources"`
+	Digest      string            `yaml:"digest"`
 }
 
 // Index is a Helm repository's index.yaml.
@@ -44,6 +46,8 @@ type Client struct {
 	HTTP *http.Client
 	// GitHubToken raises GitHub's limit for reading release notes. Optional.
 	GitHubToken string
+	// CacheDir keeps downloads between runs. Empty keeps nothing.
+	CacheDir string
 
 	github  string // another API address, for tests
 	notes   memo[[]githubRelease]
@@ -52,24 +56,46 @@ type Client struct {
 	gate    gate
 }
 
+// get fetches u, or uses the kept answer if the server says it's unchanged.
 func (c *Client) get(ctx context.Context, u string, limit int64) ([]byte, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+	file := c.cacheFile(u)
+	asked, kept, _ := load(file)
+	b, h, err := c.request(ctx, u, limit, asked)
+	var status *statusError
+	if errors.As(err, &status) && status.code == http.StatusNotModified && asked != "" {
+		return kept, nil
+	}
 	if err != nil {
 		return nil, err
+	}
+	if v := validator(h); v != "" {
+		save(file, v, b)
+	}
+	return b, nil
+}
+
+func (c *Client) request(ctx context.Context, u string, limit int64, onlyIf string) ([]byte, http.Header, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+	if err != nil {
+		return nil, nil, err
 	}
 	if c.GitHubToken != "" && strings.HasPrefix(u, c.githubAPI()+"/") {
 		req.Header.Set("Authorization", "Bearer "+c.GitHubToken)
 	}
+	if k, v, ok := strings.Cut(onlyIf, ": "); ok {
+		req.Header.Set(k, v)
+	}
 	defer c.gate.enter(req.URL.Host)()
 	resp, err := c.HTTP.Do(req)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return nil, &statusError{u, resp.Status, resp.StatusCode}
+		return nil, nil, &statusError{u, resp.Status, resp.StatusCode}
 	}
-	return readBody(resp, limit)
+	b, err := readBody(resp, limit)
+	return b, resp.Header, err
 }
 
 type statusError struct {
@@ -202,7 +228,10 @@ func (c *Client) downloadChart(ctx context.Context, idx Index, name string, cv C
 	if err != nil {
 		return nil, err
 	}
-	b, err := c.get(ctx, u, maxChartBytes)
+	b, err := c.once("chart "+u+" "+cv.Digest, func() ([]byte, error) {
+		b, _, err := c.request(ctx, u, maxChartBytes, "")
+		return b, err
+	})
 	if err != nil {
 		return nil, err
 	}
