@@ -82,7 +82,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - uses: provisosecurity/preamend@ffbc1731f8e7e4c1d24c9e9e2212e72072fb82d0 # v0.2.1
+      - uses: provisosecurity/preamend@d5cd295715a94c2bc58bb94939276f27110373b1 # v0.3.0
 ```
 
 The long number is the exact commit, which can't be changed later the way a tag
