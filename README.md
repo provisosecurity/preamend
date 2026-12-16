@@ -47,7 +47,8 @@ preamend --dir infra --open-prs             # open a pull request for each upgra
 ```
 
 Only `--open-prs` changes anything. It needs `git` and a logged-in
-[`gh`](https://cli.github.com). To try preamend without your own Terraform,
+[`gh`](https://cli.github.com), or [`glab`](https://gitlab.com/gitlab-org/cli) for
+GitLab. To try preamend without your own Terraform,
 clone this repository and use `--dir examples/shop`.
 
 **Stage first, then prod:**

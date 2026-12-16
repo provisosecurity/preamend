@@ -18,7 +18,7 @@
 
 ## Pull requests
 
-`--open-prs` needs `git`, a logged-in `gh`, and no uncommitted changes. Each
+`--open-prs` needs `git`, a logged-in `gh` or `glab`, and no uncommitted changes. Each
 pull request changes only the version line and carries the full report. A branch
 that was already pushed isn't opened again. Branches start with `preamend/`.
 
