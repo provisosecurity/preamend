@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"slices"
 	"strings"
+	"sync"
 
 	"go.yaml.in/yaml/v3"
 
@@ -48,6 +49,8 @@ type Client struct {
 	GitHubToken string
 	// CacheDir keeps downloads between runs. Empty keeps nothing.
 	CacheDir string
+	// Logins are for private repositories and registries. Optional.
+	Logins Logins
 
 	github  string // another API address, for tests
 	notes   memo[[]githubRelease]
@@ -75,6 +78,10 @@ func (c *Client) get(ctx context.Context, u string, limit int64) ([]byte, error)
 }
 
 func (c *Client) request(ctx context.Context, u string, limit int64, onlyIf string) ([]byte, http.Header, error) {
+	return c.requestAs(ctx, u, limit, onlyIf, "")
+}
+
+func (c *Client) requestAs(ctx context.Context, u string, limit int64, onlyIf, auth string) ([]byte, http.Header, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
 	if err != nil {
 		return nil, nil, err
@@ -85,13 +92,23 @@ func (c *Client) request(ctx context.Context, u string, limit int64, onlyIf stri
 	if k, v, ok := strings.Cut(onlyIf, ": "); ok {
 		req.Header.Set(k, v)
 	}
-	defer c.gate.enter(req.URL.Host)()
+	if auth != "" {
+		req.Header.Set("Authorization", auth)
+	}
+	leave := sync.OnceFunc(c.gate.enter(req.URL.Host))
+	defer leave()
 	resp, err := c.HTTP.Do(req)
 	if err != nil {
 		return nil, nil, err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
+		if resp.StatusCode == http.StatusUnauthorized && req.Header.Get("Authorization") == "" {
+			if l, ok := c.Logins.repo(u); ok {
+				leave()
+				return c.requestAs(ctx, u, limit, onlyIf, l.basic())
+			}
+		}
 		return nil, nil, &statusError{u, resp.Status, resp.StatusCode}
 	}
 	b, err := readBody(resp, limit)
@@ -103,7 +120,13 @@ type statusError struct {
 	code        int
 }
 
-func (e *statusError) Error() string { return "GET " + e.url + ": " + e.status }
+func (e *statusError) Error() string {
+	s := "GET " + e.url + ": " + e.status
+	if e.code == http.StatusUnauthorized {
+		s += " (if it's private, log in with helm repo add --username)"
+	}
+	return s
+}
 
 // readBody reads a response of at most limit bytes.
 func readBody(resp *http.Response, limit int64) ([]byte, error) {

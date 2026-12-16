@@ -18,8 +18,8 @@ import (
 
 // Helm charts in an OCI registry: the repository oci://host/path holds the
 // chart at host/path/<chart>, one tag per version. Tags can't hold "+", so
-// Helm writes it as "_". Only anonymous pulls are supported: public
-// registries, or ones that hand out anonymous tokens.
+// Helm writes it as "_". A pull is anonymous first, and uses this machine's
+// login only if the registry refuses that.
 const (
 	ociManifestType = "application/vnd.oci.image.manifest.v1+json"
 	helmChartLayer  = "application/vnd.cncf.helm.chart.content.v1.tar+gzip"
@@ -37,13 +37,15 @@ var (
 
 // ociRepo is one chart's repository in a registry, with its pull token.
 type ociRepo struct {
-	c     *Client
-	base  string // https://host
-	name  string // path/chart
-	mu    sync.Mutex
-	token string
-	manif memo[ociManifest]
-	metas memo[ChartVersion]
+	c    *Client
+	base string // https://host
+	name string // path/chart
+	mu   sync.Mutex
+	auth string // the Authorization header
+	// private is set once the registry refused an anonymous pull.
+	private bool
+	manif   memo[ociManifest]
+	metas   memo[ChartVersion]
 }
 
 type ociManifest struct {
@@ -83,7 +85,7 @@ func (r *ociRepo) get(ctx context.Context, ref, accept string, limit int64) ([]b
 	if strings.HasPrefix(ref, "/") {
 		u = r.base + ref
 	}
-	loggedIn, waits := false, 0
+	tries, waits, challenge := 0, 0, ""
 	for {
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
 		if err != nil {
@@ -93,8 +95,8 @@ func (r *ociRepo) get(ctx context.Context, ref, accept string, limit int64) ([]b
 			req.Header.Set("Accept", accept)
 		}
 		r.mu.Lock()
-		if r.token != "" {
-			req.Header.Set("Authorization", "Bearer "+r.token)
+		if r.auth != "" && req.URL.Scheme+"://"+req.URL.Host == r.base { // the next page may be elsewhere
+			req.Header.Set("Authorization", r.auth)
 		}
 		r.mu.Unlock()
 		leave := sync.OnceFunc(r.c.gate.enter(req.URL.Host))
@@ -103,12 +105,24 @@ func (r *ociRepo) get(ctx context.Context, ref, accept string, limit int64) ([]b
 			leave()
 			return nil, nil, err
 		}
-		if resp.StatusCode == http.StatusUnauthorized && !loggedIn {
-			loggedIn = true
-			challenge := resp.Header.Get("WWW-Authenticate")
+		refused := resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden && tries > 0
+		if refused && tries < 2 {
+			if h := resp.Header.Get("WWW-Authenticate"); h != "" {
+				challenge = h
+			}
 			resp.Body.Close()
 			leave()
-			if err := r.login(ctx, challenge); err != nil {
+			var anonymous error
+			if tries++; tries == 1 {
+				if anonymous = r.login(ctx, challenge, false); anonymous == nil {
+					continue
+				}
+			}
+			tries = 2
+			if err := r.login(ctx, challenge, true); err != nil {
+				if anonymous != nil {
+					err = fmt.Errorf("%w (without one: %v)", err, anonymous)
+				}
 				return nil, nil, err
 			}
 			continue
@@ -139,18 +153,47 @@ func (r *ociRepo) get(ctx context.Context, ref, accept string, limit int64) ([]b
 	}
 }
 
-// login gets an anonymous pull token from the realm the registry named.
-func (r *ociRepo) login(ctx context.Context, challenge string) error {
-	if !strings.HasPrefix(strings.ToLower(challenge), "bearer ") {
-		return errors.New("the registry wants credentials; only anonymous pulls are supported")
+// login answers the registry's challenge: anonymously, or as this machine.
+func (r *ociRepo) login(ctx context.Context, challenge string, private bool) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.private && !private {
+		return errors.New("already refused")
 	}
+	host := strings.TrimPrefix(r.base, "https://")
+	var l login
+	if private {
+		var ok bool
+		if l, ok = r.c.Logins.registry(ctx, host); !ok {
+			return fmt.Errorf("%s needs a login for %s: run helm registry login %s", host, r.name, host)
+		}
+		r.private = true
+	}
+	scheme, _, _ := strings.Cut(strings.ToLower(challenge), " ")
+	switch {
+	case scheme == "basic" && l.password != "":
+		r.auth = l.basic()
+		return nil
+	case scheme != "bearer":
+		return fmt.Errorf("%s asks for a kind of login preamend doesn't know", host)
+	}
+	token, err := r.fetchToken(ctx, challenge, l)
+	if err != nil {
+		return err
+	}
+	r.auth = "Bearer " + token
+	return nil
+}
+
+// fetchToken gets a pull token from the realm the registry named.
+func (r *ociRepo) fetchToken(ctx context.Context, challenge string, l login) (string, error) {
 	p := map[string]string{}
 	for _, m := range authParam.FindAllStringSubmatch(challenge, -1) {
 		p[strings.ToLower(m[1])] = m[2]
 	}
 	realm, err := url.Parse(p["realm"])
 	if err != nil || realm.Scheme != "https" {
-		return fmt.Errorf("the registry's token realm %q is not https", p["realm"])
+		return "", fmt.Errorf("the registry's token realm %q is not https", p["realm"])
 	}
 	q := realm.Query()
 	if p["service"] != "" {
@@ -161,36 +204,45 @@ func (r *ociRepo) login(ctx context.Context, challenge string) error {
 		scope = "repository:" + r.name + ":pull"
 	}
 	q.Set("scope", scope)
-	realm.RawQuery = q.Encode()
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, realm.String(), nil)
+	var req *http.Request
+	if l.refresh != "" {
+		q.Set("grant_type", "refresh_token")
+		q.Set("client_id", "preamend")
+		q.Set("refresh_token", l.refresh)
+		if req, err = http.NewRequestWithContext(ctx, http.MethodPost, realm.String(), strings.NewReader(q.Encode())); err == nil {
+			req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		}
+	} else {
+		realm.RawQuery = q.Encode()
+		if req, err = http.NewRequestWithContext(ctx, http.MethodGet, realm.String(), nil); err == nil && l.password != "" {
+			req.Header.Set("Authorization", l.basic())
+		}
+	}
 	if err != nil {
-		return err
+		return "", err
 	}
 	resp, err := r.c.HTTP.Do(req)
 	if err != nil {
-		return err
+		return "", err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("anonymous token for %s: %s (a private registry needs credentials, which aren't supported yet)", r.name, resp.Status)
+		return "", fmt.Errorf("login for %s: %s", r.name, resp.Status)
 	}
 	var t struct {
 		Token       string `json:"token"`
 		AccessToken string `json:"access_token"`
 	}
 	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&t); err != nil {
-		return fmt.Errorf("anonymous token for %s: %w", r.name, err)
+		return "", fmt.Errorf("login for %s: %w", r.name, err)
 	}
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	r.token = t.Token
-	if r.token == "" {
-		r.token = t.AccessToken
+	if t.Token == "" {
+		t.Token = t.AccessToken
 	}
-	if r.token == "" {
-		return fmt.Errorf("anonymous token for %s: empty", r.name)
+	if t.Token == "" {
+		return "", fmt.Errorf("login for %s: no token", r.name)
 	}
-	return nil
+	return t.Token, nil
 }
 
 // tags lists every tag, following the registry's pages.

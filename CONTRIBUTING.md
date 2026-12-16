@@ -9,8 +9,6 @@ the approach.
 
 ## Good places to start
 
-- Read versions from a map used with `for_each`
-- Log in to private OCI registries
 - Open merge requests on GitLab
 
 ## Working on the code

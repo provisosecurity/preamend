@@ -44,7 +44,17 @@ release that moves to a different chart.
 | `version = var.x`, and nothing passes it | The variable's default |
 | `try(var.x.version, "1.2.3")` | The fallback, unless something in the codebase sets `x` |
 | `version = var.argocd.version`, or `local.x` | The value inside the object, wherever it's written |
+| A `.tfvars` file sets it | That file's line, so each environment gets its own pull request |
+| `for_each = local.charts` and `version = each.value.version` | The version in that item of the map, one pull request for each chart |
 | A wrapper module with `chart`, `repository` and `chart_version` | `chart_version`, never the module's own `version` |
+
+A `.tfvars` file belongs to its own folder, or to the nearest folder above it with
+Terraform code. If some environments set a version there and others use the
+variable's default, only the files are upgraded. `.tfvars.json` files aren't read.
+
+The map for `for_each` can be a local, a variable, or written in place, and can be
+filtered with `if`. A map that's computed, such as one made from a list, is shown
+as not checked.
 
 The chart and repository can come from a variable or a local too. A shared
 module is upgraded in every stack that uses it, and the pull request lists
@@ -55,7 +65,24 @@ Known wrapper modules include `aws-ia/eks-blueprints-addon` and
 `cloudposse/helm-release`. A module from elsewhere that picks its own chart
 version inside isn't visible to preamend.
 
-Charts can come from HTTP repositories and public OCI registries.
+Charts can come from HTTP repositories and OCI registries.
+
+## Private registries
+
+Log in the way you do for Helm. preamend uses the same logins:
+
+```bash
+helm registry login registry.example.com           # oci:// registries
+helm repo add NAME URL --username USER --password-stdin   # HTTP repositories
+```
+
+`docker login` works for `oci://` registries too, with its keychain and cloud
+helpers. With the GitHub Action, log in with a step before it.
+
+It always tries without a login first. If the server refuses, it sends the login
+you saved for that server, and no other. For a registry that uses tokens, the
+login goes to the token address the registry names, as Helm and Docker do. Logins
+written in Terraform (`repository_password`) aren't read.
 
 ## Which settings are checked
 
@@ -68,6 +95,8 @@ reads:
 - any of these behind a `local`, a condition, `concat` or `compact`
 - any of these behind a variable: what each module call passes, the variable's
   default, or what `.tfvars` files set
+
+Settings in a `dynamic "set"` block are listed as not read.
 
 When an upgrade changes only some stacks, only those stacks' settings are
 checked. A variable nothing in the folder sets is listed as not read.
@@ -89,7 +118,8 @@ says "partly checked".
 ## Downloads
 
 Charts are kept in your user cache folder (`~/Library/Caches/preamend` on a Mac,
-`~/.cache/preamend` on Linux), so each chart version is downloaded once.
+`~/.cache/preamend` on Linux), so each chart version is downloaded once. That includes charts from private
+registries.
 Repository indexes are downloaded again only when they changed, if the server
 supports that. Files unused for 30 days are removed. It's safe to delete the
 folder.

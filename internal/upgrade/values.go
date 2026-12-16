@@ -19,12 +19,28 @@ import (
 func (c *codebase) valueKeys(r Release) (keys, on, unread []string) {
 	file := filepath.Join(c.root, r.ResourceRel) // r.File may be where the version is set
 	w := c.walk(filepath.Dir(file), callsOf(r))
+	w.sub = r.sub
 	for _, b := range w.f.files[file].Blocks {
 		match := b.Type == "resource" && len(b.Labels) == 2 && b.Labels[0] == "helm_release" && b.Labels[1] == r.Name
 		if r.Wrapper {
 			match = b.Type == "module" && len(b.Labels) == 1 && b.Labels[0] == r.Name
 		}
-		if a := b.Body.Attributes["values"]; match && a != nil {
+		if !match {
+			continue
+		}
+		for _, in := range b.Body.Blocks {
+			if in.Type == "dynamic" && len(in.Labels) == 1 && (in.Labels[0] == "set" || in.Labels[0] == "set_sensitive") {
+				w.unread = append(w.unread, "dynamic "+in.Labels[0]+" blocks")
+			}
+		}
+		for _, k := range []string{"set", "set_sensitive"} {
+			if a := b.Body.Attributes[k]; a != nil {
+				if _, list := a.Expr.(*hclsyntax.TupleConsExpr); !list {
+					w.unread = append(w.unread, k+" = "+describe(a.Expr))
+				}
+			}
+		}
+		if a := b.Body.Attributes["values"]; a != nil {
 			w.list(a.Expr, 0)
 			break
 		}
@@ -46,6 +62,14 @@ func (c *codebase) text(dir string, e hclsyntax.Expression) string {
 	var read func(hclsyntax.Expression, int)
 	read = func(e hclsyntax.Expression, depth int) {
 		w.steps++
+		if x, ok := e.(*hclsyntax.FunctionCallExpr); ok && x.Name == "try" && depth < maxFollow {
+			for _, a := range x.Args {
+				if values, ok := w.resolve(a); !ok || len(values) > 0 {
+					read(a, depth+1)
+					return
+				}
+			}
+		}
 		if values, ok := w.resolve(e); ok && len(values) > 0 && depth < maxFollow && w.steps < maxSteps {
 			w.each(values, depth, read)
 			return
@@ -66,7 +90,8 @@ type valuesWalk struct {
 	c            *codebase
 	dir          string
 	f            *folder
-	only         func(moduleCall) bool // the calls to follow a variable to; nil for all
+	sub          func(hclsyntax.Expression) hclsyntax.Expression // what each.value is; nil for none
+	only         func(moduleCall) bool                           // the calls to follow a variable to; nil for all
 	steps        int
 	keys, unread []string
 	on           []string // keys that aren't plainly false
@@ -140,6 +165,9 @@ type scoped struct {
 // it. A variable can have several values: one per module call, or one per
 // .tfvars file. ok is false when one of them can't be found.
 func (w *valuesWalk) resolve(e hclsyntax.Expression) (out []scoped, ok bool) {
+	if w.sub != nil {
+		e = w.sub(e)
+	}
 	root, name := refName(e)
 	switch root {
 	case "local":
@@ -159,16 +187,56 @@ func (w *valuesWalk) resolve(e hclsyntax.Expression) (out []scoped, ok bool) {
 	for _, key := range keys {
 		var next []scoped
 		for _, s := range out {
-			v, ok := item(s.e, key)
+			open, ok := w.open(s)
 			if !ok {
 				return nil, false
 			}
-			if v != nil {
-				next = append(next, scoped{v, s.dir})
+			for _, o := range open {
+				v, ok := item(o.e, key)
+				if !ok {
+					return nil, false
+				}
+				if v != nil {
+					next = append(next, scoped{v, o.dir})
+				}
 			}
 		}
 		out = next // an attribute that's left out is null: nothing to read
 	}
+	if len(keys) == 0 && strings.HasPrefix(name, "for_each ") && len(out) == 1 {
+		return w.open(out[0])
+	}
+	return out, true
+}
+
+// open follows s while it's only a reference to the object meant.
+func (w *valuesWalk) open(s scoped) ([]scoped, bool) {
+	if w.steps++; w.steps > maxSteps {
+		return nil, false
+	}
+	s.e = simplify(s.e)
+	if root, _ := refName(s.e); root != "var" && root != "local" {
+		return []scoped{s}, true
+	}
+	in := *w
+	if s.dir != w.dir {
+		in.dir, in.f, in.only = s.dir, w.c.folder(s.dir), nil
+	}
+	in.sub = nil
+	values, ok := in.resolve(s.e)
+	w.steps = in.steps
+	if !ok {
+		return nil, false
+	}
+	var out []scoped
+	for _, v := range values {
+		more, ok := in.open(v)
+		if !ok {
+			return nil, false
+		}
+		out = append(out, more...)
+	}
+	w.steps = in.steps
 	return out, true
 }
 
@@ -506,6 +574,14 @@ func (w *valuesWalk) path(e hclsyntax.Expression) (string, bool) {
 	}
 	var b strings.Builder
 	for _, p := range parts {
+		if root, _ := refName(p); root == "each" && w.sub != nil {
+			s := w.c.text(w.dir, w.sub(p))
+			if s == "" {
+				return "", false
+			}
+			b.WriteString(s)
+			continue
+		}
 		switch x := p.(type) {
 		case *hclsyntax.LiteralValueExpr:
 			if x.Val.IsNull() || x.Val.Type() != cty.String {

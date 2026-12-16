@@ -72,7 +72,7 @@ It works for pull requests from anyone, not only from Renovate. Add
 ```yaml
 on:
   pull_request:
-    paths: ["**.tf"]
+    paths: ["**.tf", "**.tfvars"]
 permissions:
   contents: read
   pull-requests: write
@@ -96,7 +96,10 @@ Don't take our word for it. Each of these can be checked:
 - **It only reads your files.** It writes to its own download cache and a
   temporary folder. Only `--open-prs` changes your repository.
 - **It needs no cloud or cluster access**, and never runs Terraform or Helm. The
-  only programs it starts are `git` and `gh`.
+  only programs it starts are `git`, `gh`, and Docker's login helper if a private
+  registry needs it.
+- **It uses your registry login only when a registry asks for one**, and sends it
+  only to that registry and the login server it names. [How that works](docs/reference.md#private-registries).
 - **It tracks nothing.** It connects to your chart repositories and to GitHub for
   release notes. Claude is contacted only with `--ai`.
 - **Releases are scanned** since v0.2.1, for known vulnerabilities and leaked
@@ -124,8 +127,8 @@ On 95 public Terraform repositories: no crashes, 295 of 295 test upgrades
 changed exactly one line, and 9 of 9 settings reported dead really were. It
 stays quiet when it isn't sure, so it [can miss some](docs/reference.md#which-settings-are-checked).
 
-**Not supported yet:** versions in a `.tfvars` file or a `for_each` map, private
-chart registries, and GitLab.
+**Not supported yet:** GitLab merge requests, and settings in `dynamic` blocks.
+Reports say when a setting couldn't be checked.
 
 ## Contributing
 

@@ -13,11 +13,14 @@ import (
 // Pin says where in a file a version sits: an attribute of a block, and the
 // keys to follow inside it.
 type Pin struct {
-	Block string // "variable", "module" or "locals"
+	Block string // "variable", "module", "locals", tfvarsPin, or the block a for_each is in
 	Name  string // the block's label
 	Attr  string
 	Path  []string
 }
+
+// tfvarsPin is the Block of a Pin in a .tfvars file, which has no blocks.
+const tfvarsPin = "tfvars"
 
 // String is what a person calls it: argocd.version.
 func (p *Pin) String() string {
@@ -30,9 +33,13 @@ func (p *Pin) String() string {
 
 // find returns the value p points at in body.
 func (p *Pin) find(src []byte, body *hclsyntax.Body) attr {
-	for _, b := range body.Blocks {
+	blocks := body.Blocks
+	if p.Block == tfvarsPin {
+		blocks = hclsyntax.Blocks{{Type: tfvarsPin, Body: body}}
+	}
+	for _, b := range blocks {
 		a := b.Body.Attributes[p.Attr]
-		if b.Type != p.Block || a == nil || p.Name != strings.Join(b.Labels, "") {
+		if b.Type != p.Block || a == nil || p.Name != strings.Join(b.Labels, ".") {
 			continue
 		}
 		e, ok := a.Expr, true
@@ -49,7 +56,7 @@ func (p *Pin) find(src []byte, body *hclsyntax.Body) attr {
 // item returns the value of key in an object, nil if it has no such key. ok
 // is false if e isn't an object whose keys are all plain.
 func item(e hclsyntax.Expression, key string) (v hclsyntax.Expression, ok bool) {
-	obj, ok := e.(*hclsyntax.ObjectConsExpr)
+	obj, ok := simplify(e).(*hclsyntax.ObjectConsExpr)
 	if !ok {
 		return nil, false
 	}
@@ -93,6 +100,7 @@ type spot struct {
 	suffix string     // the release's address, from dir down
 	ins    []Instance // the places it's created with this value
 	via    []CallRef  // the calls of the release's own folder that lead here
+	some   bool       // it's an item of a map, which some calls may leave out
 }
 
 const (
@@ -111,10 +119,8 @@ func (cb *codebase) resolveVersionRef(r Release) (out []Release, why string) {
 		if steps++; steps > maxSteps || len(s.pin.Path) > maxFollow {
 			return tooFar
 		}
+		s.e = simplify(s.e)
 		switch x := s.e.(type) {
-		case *hclsyntax.ParenthesesExpr:
-			s.e = x.Expression
-			return follow(s)
 		case *hclsyntax.FunctionCallExpr:
 			if x.Name != "try" {
 				return tooFar
@@ -148,7 +154,7 @@ func (cb *codebase) resolveVersionRef(r Release) (out []Release, why string) {
 		file := s.e.Range().Filename
 		a := readAttr(cb.src[file], s.e)
 		// A value inside try() can't be found again by its keys.
-		if len(s.keys) > 0 || !a.ok || s.pin.Block == "" || s.pin.find(cb.src[file], cb.folder(filepath.Dir(file)).files[file]).at != a.at {
+		if len(s.keys) > 0 || !a.ok || s.pin.Block == "" || s.pin.find(cb.src[file], cb.body(file)).at != a.at {
 			return tooFar
 		}
 		i := slices.IndexFunc(out, func(o Release) bool { return o.File == file && o.VersionAt == a.at })
@@ -167,7 +173,7 @@ func (cb *codebase) resolveVersionRef(r Release) (out []Release, why string) {
 		o.DefaultCalls = append(o.DefaultCalls, s.via...)
 		return ""
 	}
-	why = follow(spot{e: r.versionRef, dir: dir, suffix: r.Address(), ins: cb.instances(dir, r.Address())})
+	why = follow(spot{e: r.versionRef, dir: dir, some: r.EachKey != "", suffix: r.Address(), ins: cb.instances(dir, r.Address())})
 	if why != "" {
 		return nil, why
 	}
@@ -185,7 +191,7 @@ func (cb *codebase) instances(dir, suffix string) (out []Instance) {
 // hop follows local.X or var.X to every place that sets it.
 func (cb *codebase) hop(s spot, follow func(spot) string) string {
 	root, name := refName(s.e)
-	if !isRef(s.e) {
+	if root != "var" && root != "local" {
 		return tooFar
 	}
 	keys, ok := keysAfter(s.e)
@@ -198,18 +204,26 @@ func (cb *codebase) hop(s spot, follow func(spot) string) string {
 			return tooFar
 		}
 		s.pin = Pin{Block: "locals", Attr: name}
+		if p, ok := cb.folder(s.dir).pins[name]; ok {
+			s.pin = p
+		}
 		return follow(s)
-	}
-	if len(cb.inTfvars(s.dir, name)) > 0 {
-		return "a .tfvars file sets it (versions there aren't changed)"
 	}
 	byDefault := s
 	loaded := cb.loaded(s.dir)
+	var next []spot
+	if !loaded {
+		for _, e := range cb.inTfvars(s.dir, name) {
+			n := s
+			n.e, n.pin = e, Pin{Block: tfvarsPin, Attr: name}
+			n.ins = cb.withVars(s.ins, e.Range().Filename)
+			next = append(next, n)
+		}
+	}
 	if loaded {
 		byDefault.ins = nil
 	}
-	useDefault := !loaded
-	var next []spot
+	useDefault := !loaded && len(next) == 0
 	for _, c := range cb.calls {
 		if c.to != s.dir {
 			continue
@@ -229,7 +243,7 @@ func (cb *codebase) hop(s spot, follow func(spot) string) string {
 		if s.via != nil {
 			via = s.via
 		}
-		next = append(next, spot{e: a.expr, keys: s.keys, dir: c.from, suffix: suffix, ins: ins, via: via, pin: Pin{Block: "module", Name: c.name, Attr: name}})
+		next = append(next, spot{e: a.expr, some: s.some, keys: s.keys, dir: c.from, suffix: suffix, ins: ins, via: via, pin: Pin{Block: "module", Name: c.name, Attr: name}})
 	}
 	if useDefault {
 		d, ok := cb.folder(s.dir).vars[name]
@@ -255,5 +269,22 @@ func (cb *codebase) hop(s spot, follow func(spot) string) string {
 	case len(next):
 		return notSet
 	}
+	if s.some {
+		return ""
+	}
 	return "only some module calls set it"
+}
+
+// withVars names the .tfvars file along with the stack, as in
+// infra/prod.tfvars, unless Terraform always loads it.
+func (cb *codebase) withVars(ins []Instance, file string) []Instance {
+	base := filepath.Base(file)
+	if filepath.Dir(file) == cb.owner(file) && (base == "terraform.tfvars" || strings.HasSuffix(base, ".auto.tfvars")) {
+		return ins
+	}
+	out := slices.Clone(ins)
+	for i := range out {
+		out[i].Stack = filepath.ToSlash(cb.rel(file))
+	}
+	return out
 }

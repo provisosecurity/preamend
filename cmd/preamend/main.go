@@ -128,7 +128,7 @@ func run(args []string) error {
 	}
 
 	ctx := context.Background()
-	client := &upgrade.Client{HTTP: &http.Client{Timeout: 60 * time.Second}, GitHubToken: cmp.Or(os.Getenv("GITHUB_TOKEN"), os.Getenv("GH_TOKEN"))}
+	client := &upgrade.Client{HTTP: &http.Client{Timeout: 60 * time.Second}, GitHubToken: cmp.Or(os.Getenv("GITHUB_TOKEN"), os.Getenv("GH_TOKEN")), Logins: upgrade.LocalLogins()}
 	var assessor upgrade.Assessor
 	if *ai {
 		assessor = upgrade.NewClaudeAssessor()

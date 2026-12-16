@@ -70,7 +70,7 @@ resource "helm_release" "by_ref" {
 		"jenkins":   "https://charts.jenkins.io jenkins 3.11.3",
 		"by_ref":    "https://charts.jetstack.io cert-manager 1.2.3",
 		"oci":       "oci://ghcr.io/acme/charts app 1.0.0",
-		"in_tfvars": Unreadable,
+		"in_tfvars": "https://a.example a 2.0.0",
 		"differs":   Unreadable, // two callers, two charts
 		"unpinned":  NoVersion,
 		"folder":    LocalChart,

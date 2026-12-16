@@ -66,6 +66,11 @@ type Release struct {
 	Wrapper    bool
 	VersionKey string
 
+	// EachKey is the item of for_each this is, "" without one.
+	EachKey string
+	each    string // the local that stands for the for_each map
+	forEach hclsyntax.Expression
+
 	// fallbackVars are the variables that would replace a value read from
 	// try(var.X..., "fallback"), if a module call sets them.
 	fallbackVars []string
@@ -145,10 +150,14 @@ func (r Release) where() string {
 
 // Address is the resource's address within its own module.
 func (r Release) Address() string {
+	a := "helm_release." + r.Name
 	if r.Wrapper {
-		return "module." + r.Name // the release's name inside isn't known
+		a = "module." + r.Name // the release's name inside isn't known
 	}
-	return "helm_release." + r.Name
+	if r.EachKey != "" {
+		a += `["` + r.EachKey + `"]`
+	}
+	return a
 }
 
 // codebase is every Terraform file under the scanned folder, parsed.
@@ -165,6 +174,7 @@ type folder struct {
 	files  map[string]*hclsyntax.Body
 	locals map[string]hclsyntax.Expression
 	vars   map[string]varDefault // variables with a default
+	pins   map[string]Pin        // where locals that preamend made up are written
 }
 
 type varDefault struct {
@@ -173,8 +183,8 @@ type varDefault struct {
 }
 
 type tfvarsFile struct {
-	dir  string
-	vars hclsyntax.Attributes
+	file string
+	body *hclsyntax.Body
 }
 
 // moduleCall is a module block with a local source: the folder holding
@@ -261,7 +271,7 @@ func refName(e hclsyntax.Expression) (root, name string) {
 // isRef reports whether e is something Scan may be able to look up.
 func isRef(e hclsyntax.Expression) bool {
 	root, _ := refName(e)
-	return root == "var" || root == "local"
+	return root == "var" || root == "local" || root == "each"
 }
 
 func isLocalSource(s string) bool { return strings.HasPrefix(s, "./") || strings.HasPrefix(s, "../") }
@@ -269,7 +279,7 @@ func isLocalSource(s string) bool { return strings.HasPrefix(s, "./") || strings
 func (c *codebase) folder(dir string) *folder {
 	f := c.folders[dir]
 	if f == nil {
-		f = &folder{files: map[string]*hclsyntax.Body{}, locals: map[string]hclsyntax.Expression{}, vars: map[string]varDefault{}}
+		f = &folder{files: map[string]*hclsyntax.Body{}, locals: map[string]hclsyntax.Expression{}, vars: map[string]varDefault{}, pins: map[string]Pin{}}
 		c.folders[dir] = f
 	}
 	return f
@@ -319,16 +329,38 @@ func (c *codebase) loaded(dir string) bool {
 	return slices.ContainsFunc(c.calls, func(m moduleCall) bool { return m.to == dir })
 }
 
-// inTfvars returns what the .tfvars files in dir, or in a folder under it,
-// set a variable to.
+// owner is the folder a .tfvars file is for: its own, or the nearest one
+// above it that has Terraform code, as in infra/env/prod.tfvars.
+func (c *codebase) owner(file string) string {
+	for dir := filepath.Dir(file); ; dir = filepath.Dir(dir) {
+		if f := c.folders[dir]; f != nil && len(f.files) > 0 {
+			return dir
+		}
+		if dir == c.root || dir == filepath.Dir(dir) {
+			return ""
+		}
+	}
+}
+
+// inTfvars returns what the .tfvars files for dir set a variable to.
 func (c *codebase) inTfvars(dir, name string) []hclsyntax.Expression {
 	var out []hclsyntax.Expression
 	for _, f := range c.tfvars {
-		if a := f.vars[name]; a != nil && (f.dir == dir || strings.HasPrefix(f.dir, dir+string(filepath.Separator))) {
+		if a := f.body.Attributes[name]; a != nil && c.owner(f.file) == dir {
 			out = append(out, a.Expr)
 		}
 	}
 	return out
+}
+
+// body returns a file that was read.
+func (c *codebase) body(file string) *hclsyntax.Body {
+	for _, f := range c.tfvars {
+		if f.file == file {
+			return f.body
+		}
+	}
+	return c.folder(filepath.Dir(file)).files[file]
 }
 
 // replaced reports whether a module call or a .tfvars file sets a variable
@@ -396,7 +428,8 @@ func Scan(dir string) ([]Release, []Skip, error) {
 		}
 		body, diags := parseBody(path, src)
 		if isVars {
-			c.tfvars = append(c.tfvars, tfvarsFile{filepath.Dir(path), body.Attributes})
+			c.tfvars = append(c.tfvars, tfvarsFile{path, body})
+			c.src[path] = src
 			return nil
 		}
 		c.add(path, src, body)
@@ -413,7 +446,16 @@ func Scan(dir string) ([]Release, []Skip, error) {
 		parsed, skips = append(parsed, rs...), append(skips, sk...)
 		return nil
 	})
+	for _, f := range c.tfvars {
+		if dir := c.owner(f.file); dir != "" && !c.loaded(dir) {
+			c.stacks[dir] = true // only a stack takes them
+		}
+	}
+	var each []Release
 	for _, r := range parsed {
+		each = append(each, c.expand(r)...)
+	}
+	for _, r := range each {
 		folder := filepath.Dir(r.File)
 		skip := func(reason string) {
 			skips = append(skips, Skip{Rel: r.Rel, Line: r.line, Name: r.Name, Module: r.Wrapper, Kind: Unreadable, Reason: reason})
@@ -430,14 +472,28 @@ func Scan(dir string) ([]Release, []Skip, error) {
 			skip(r.why)
 		case slices.ContainsFunc(r.fallbackVars, func(v string) bool { return c.replaced(folder, v) }):
 			skip("a fallback value that var." + strings.Join(r.fallbackVars, ", var.") + " replaces here")
-		case r.VersionVar != "" && len(c.inTfvars(folder, r.VersionVar)) > 0:
-			skip("version = var." + r.VersionVar + ", which a .tfvars file sets (versions there aren't changed)")
 		case r.VersionVar != "":
-			rs, sk := c.resolveVersionVar(r)
+			var rs []Release
+			var sk []Skip
+			if len(c.inTfvars(folder, r.VersionVar)) == 0 || c.loaded(folder) {
+				rs, sk = c.resolveVersionVar(r)
+			}
+			if len(rs) == 0 || len(sk) > 0 { // it's set somewhere less simple
+				x := r
+				x.VersionVar = ""
+				switch found, why := c.resolveVersionRef(x); {
+				case why == "":
+					rs, sk = found, nil
+				case len(sk) == 0:
+					skip("version = var." + r.VersionVar + ": " + why)
+				}
+			}
 			out, skips = append(out, rs...), append(skips, sk...)
 		case r.versionRef != nil:
 			rs, why := c.resolveVersionRef(r)
-			if why != "" {
+			if why == notSet {
+				skips = append(skips, Skip{Rel: r.Rel, Line: r.line, Name: r.Name, Module: r.Wrapper, Kind: NoVersion, Reason: "no version for " + r.Address()})
+			} else if why != "" {
 				skip("version = " + describe(r.versionRef) + ": " + why)
 			}
 			out = append(out, rs...)
@@ -512,9 +568,12 @@ func readReleases(file string, src []byte, body *hclsyntax.Body) (out []Release,
 		if v := r.orFallback(version); v.ok {
 			r.Version, r.VersionAt = v.plain, v.at
 		} else if root, name := refName(version.expr); root == "var" && version.raw == "var."+name {
-			r.VersionVar = name
-		} else if isRef(v.expr) {
+			r.VersionVar, r.versionRef = name, v.expr
+		} else if isRef(v.expr) || triesEach(v.expr) {
 			r.versionRef = v.expr
+		}
+		if a, ok := args["for_each"]; ok {
+			r.forEach = a.expr
 		}
 		slices.Sort(r.fallbackVars)
 		r.fallbackVars = slices.Compact(r.fallbackVars)
@@ -562,7 +621,7 @@ func (r *Release) orFallback(a attr) attr {
 
 // follow returns a's plain string, or the reference Scan must look up.
 func (r *Release) follow(a attr) (string, hclsyntax.Expression) {
-	if a = r.orFallback(a); !a.ok && isRef(a.expr) {
+	if a = r.orFallback(a); !a.ok && (isRef(a.expr) || triesEach(a.expr)) {
 		return "", a.expr
 	}
 	return a.plain, nil
@@ -788,6 +847,9 @@ func (r Release) Key() string {
 	if r.Wrapper {
 		k = "module-" + k
 	}
+	if r.EachKey != "" {
+		k += "-" + r.EachKey
+	}
 	if p := r.Place(); p != "" {
 		k += "-" + p
 	}
@@ -813,6 +875,9 @@ func (r Release) Place() string {
 	rel := r.ResourceRel
 	if r.PinModule != "" || r.Pin != nil {
 		rel = r.Rel
+	}
+	if r.Pin != nil && r.Pin.Block == tfvarsPin {
+		return filepath.ToSlash(rel) // a folder can hold one for each environment
 	}
 	if d := filepath.Dir(rel); d != "." {
 		return filepath.ToSlash(d)

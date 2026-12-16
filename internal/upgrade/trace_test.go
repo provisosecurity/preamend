@@ -71,19 +71,20 @@ module "c" {
 		}
 	}
 	for k, want := range map[string]string{
-		"a 1.0.0":      "app.version m/main.tf dev:module.a.helm_release.a",
-		"a 1.1.0":      "app.version stage/main.tf stage:module.a.helm_release.a",
-		"a 1.2.0":      "apps.a.version prod/main.tf prod:module.b.helm_release.a",
-		"a 1.3.0":      "apps.b.version prod/main.tf prod:module.c.helm_release.a",
-		"base 2.0.0":   "v one/main.tf one:helm_release.base",
-		"istiod 2.0.0": "v one/main.tf one:helm_release.istiod",
-		"tried 3.0.0":  "v.w try/main.tf try:helm_release.tried",
+		"a 1.0.0":         "app.version m/main.tf dev:module.a.helm_release.a",
+		"a 1.1.0":         "app.version stage/main.tf stage:module.a.helm_release.a",
+		"a 1.2.0":         "apps.a.version prod/main.tf prod:module.b.helm_release.a",
+		"a 1.3.0":         "apps.b.version prod/main.tf prod:module.c.helm_release.a",
+		"base 2.0.0":      "v one/main.tf one:helm_release.base",
+		"istiod 2.0.0":    "v one/main.tf one:helm_release.istiod",
+		"tried 3.0.0":     "v.w try/main.tf try:helm_release.tried",
+		"in_tfvars 1.0.0": "o.version vars/a.tfvars vars/a.tfvars:helm_release.in_tfvars",
 	} {
 		if got[k] != want {
 			t.Errorf("%s: %q, want %q", k, got[k], want)
 		}
 	}
-	if len(rs) != 7 || len(skips) != 3 {
-		t.Errorf("%d releases, want 7; skips %+v, want in_tfvars, loop and lost", len(rs), skips)
+	if len(rs) != 8 || len(skips) != 2 {
+		t.Errorf("%d releases, want 8; skips %+v, want loop and lost", len(rs), skips)
 	}
 }
