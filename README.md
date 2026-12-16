@@ -81,8 +81,11 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - uses: provisosecurity/preamend@v0.2.1
+      - uses: provisosecurity/preamend@ffbc1731f8e7e4c1d24c9e9e2212e72072fb82d0 # v0.2.1
 ```
+
+The long number is the exact commit, which can't be changed later the way a tag
+can. The action builds preamend from the code at that commit.
 
 On your own machine, `preamend --against main` checks the current branch.
 
@@ -96,10 +99,10 @@ Don't take our word for it. Each of these can be checked:
   only programs it starts are `git` and `gh`.
 - **It tracks nothing.** It connects to your chart repositories and to GitHub for
   release notes. Claude is contacted only with `--ai`.
-- **Releases are scanned** (since v0.2.1) for known vulnerabilities and leaked secrets, and
-  isn't published if one is found. [See the scans](https://github.com/provisosecurity/preamend/actions/workflows/scan.yml).
-- **Downloads are signed** (since v0.2.1) by the GitHub workflow that built it from this
-  code. To check the file you downloaded:
+- **Releases are scanned** since v0.2.1, for known vulnerabilities and leaked
+  secrets, and not published if one is found. [See the scans](https://github.com/provisosecurity/preamend/actions/workflows/scan.yml).
+- **Downloads are signed** since v0.2.1, by the GitHub workflow that built them
+  from this code. To check one:
 
   ```bash
   gh attestation verify preamend_Linux_x86_64.tar.gz --repo provisosecurity/preamend
