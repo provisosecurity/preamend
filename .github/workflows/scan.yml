@@ -1,0 +1,40 @@
+name: Scan
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  schedule:
+    - cron: "17 6 * * 1" # new problems turn up in old code
+  workflow_call: # release.yml won't publish if this fails
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  scan:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - name: govulncheck
+        run: |
+          go install golang.org/x/vuln/cmd/govulncheck@v1.11.0
+          govulncheck ./...
+          scripts/release.sh v0.0.0-scan
+          for f in dist/*.tar.gz; do
+            echo "$f"
+            rm -rf unpacked && mkdir unpacked && tar xzf "$f" -C unpacked
+            govulncheck -mode=binary unpacked/preamend*
+          done
+      # Pinned to a commit: this action's tags were hijacked in March 2026.
+      - name: Trivy
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          scan-type: fs
+          scanners: vuln,secret
+          version: v0.77.0
+          exit-code: "1"
