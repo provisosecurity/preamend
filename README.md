@@ -81,10 +81,39 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - uses: provisosecurity/preamend@v0.2.0
+      - uses: provisosecurity/preamend@v0.2.1
 ```
 
 On your own machine, `preamend --against main` checks the current branch.
+
+## Is it safe to run?
+
+Don't take our word for it. Each of these can be checked:
+
+- **It only reads your files.** It writes to its own download cache and a
+  temporary folder. Only `--open-prs` changes your repository.
+- **It needs no cloud or cluster access**, and never runs Terraform or Helm. The
+  only programs it starts are `git` and `gh`.
+- **It tracks nothing.** It connects to your chart repositories and to GitHub for
+  release notes. Claude is contacted only with `--ai`.
+- **Releases are scanned** (since v0.2.1) for known vulnerabilities and leaked secrets, and
+  isn't published if one is found. [See the scans](https://github.com/provisosecurity/preamend/actions/workflows/scan.yml).
+- **Downloads are signed** (since v0.2.1) by the GitHub workflow that built it from this
+  code. To check the file you downloaded:
+
+  ```bash
+  gh attestation verify preamend_Linux_x86_64.tar.gz --repo provisosecurity/preamend
+  ```
+
+To try it without installing anything, run it in a container that can't change
+your files:
+
+```bash
+docker run --rm -v "$PWD:/code:ro" -w /code golang:1.27-alpine \
+  go run github.com/provisosecurity/preamend/cmd/preamend@latest
+```
+
+Questions: [hello@provisosecurity.com](mailto:hello@provisosecurity.com).
 
 ## How well it works
 
