@@ -9,7 +9,7 @@ the approach.
 
 ## Good places to start
 
-- Comment on GitLab merge requests, as the GitHub Action does
+Pick anything from the [roadmap](README.md#roadmap).
 
 ## Working on the code
 

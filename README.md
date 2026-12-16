@@ -128,8 +128,25 @@ On 95 public Terraform repositories: no crashes, 295 of 295 test upgrades
 changed exactly one line, and 9 of 9 settings reported dead really were. It
 stays quiet when it isn't sure, so it [can miss some](docs/reference.md#which-settings-are-checked).
 
-**Not supported yet:** settings in `dynamic` blocks, and `for_each` maps built with
-functions such as `merge`. Reports say when something couldn't be checked.
+Reports say when something couldn't be checked.
+
+## Roadmap
+
+**Next**, to check more of what people already have:
+
+- Settings in `dynamic "set"` blocks
+- `for_each` maps built with functions such as `merge`
+- Trying private registries and GitLab on real servers
+
+**If people ask for it:**
+
+- Comments on GitLab merge requests, as on GitHub
+- Charts installed by Argo CD or Flux instead of Terraform
+
+**Not planned:** running Terraform or Helm, or needing access to your cluster.
+
+Want something sooner, or something else?
+[Open an issue](https://github.com/provisosecurity/preamend/issues).
 
 ## Contributing
 
