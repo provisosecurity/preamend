@@ -54,7 +54,7 @@ func run(args []string) error {
 	dir := fs.String("dir", ".", "directory of Terraform files to scan")
 	jump := fs.String("jump", versions.Minor, "largest upgrade to look for: patch, minor or major (one major at a time)")
 	ai := fs.Bool("ai", false, "ask Claude to assess each upgrade (needs 'ant auth login' or ANTHROPIC_API_KEY)")
-	openPRs := fs.Bool("open-prs", false, "open one pull request per upgrade with git and gh; needs a clean worktree")
+	openPRs := fs.Bool("open-prs", false, "open one pull request per upgrade with git and gh, or glab for GitLab; needs a clean worktree")
 	base := fs.String("base", "main", "--open-prs: branch the pull requests start from and merge into")
 	remote := fs.String("remote", "origin", "--open-prs: remote to push branches to")
 	show := fs.String("show", "", "print the pull request body for one chart, by name (or \"all\")")
@@ -395,6 +395,7 @@ func summary(r upgrade.Report) string {
 
 type gitRepo struct {
 	root, base, remote, home string // home: the branch to return to
+	cli                      string // gh, or glab for GitLab
 }
 
 func openRepo(dir, base, remote string) (*gitRepo, error) {
@@ -411,10 +412,33 @@ func openRepo(dir, base, remote string) (*gitRepo, error) {
 	if g.home, err = cmdOut(top, "git", "rev-parse", "--abbrev-ref", "HEAD"); err != nil {
 		return nil, err
 	}
-	if _, err := exec.LookPath("gh"); err != nil {
-		return nil, errors.New("--open-prs needs the gh CLI")
+	addr, err := cmdOut(top, "git", "remote", "get-url", remote)
+	if err != nil {
+		return nil, err
+	}
+	g.cli = "gh"
+	if isGitLab(addr) {
+		g.cli = "glab"
+	}
+	if _, err := exec.LookPath(g.cli); err != nil {
+		return nil, fmt.Errorf("--open-prs needs the %s CLI", g.cli)
 	}
 	return g, nil
+}
+
+// isGitLab reports whether a git remote is on gitlab.com, a host with gitlab
+// in its name, or the one in GITLAB_HOST, which glab also reads.
+func isGitLab(remote string) bool {
+	_, rest, ok := strings.Cut(remote, "://")
+	if !ok {
+		rest = remote // git@host:path
+	}
+	host, _, _ := strings.Cut(rest, "/")
+	host = host[strings.LastIndex(host, "@")+1:]
+	host, _, _ = strings.Cut(host, ":")
+	own := strings.TrimPrefix(os.Getenv("GITLAB_HOST"), "https://")
+	own, _, _ = strings.Cut(strings.TrimSuffix(own, "/"), ":")
+	return host != "" && (strings.Contains(host, "gitlab") || host == own)
 }
 
 var unsafeBranch = regexp.MustCompile(`[^A-Za-z0-9._-]+`)
@@ -456,6 +480,9 @@ func (g *gitRepo) openPR(key, title string, changes []upgrade.Change, body strin
 		if _, err := cmdOut(g.root, s[0], s[1:]...); err != nil {
 			return "", err
 		}
+	}
+	if g.cli == "glab" {
+		return cmdOut(g.root, "glab", "mr", "create", "--source-branch", branch, "--target-branch", g.base, "--title", title, "--description", body, "--yes")
 	}
 	return cmdOutStdin(g.root, body, "gh", "pr", "create", "--base", g.base, "--head", branch, "--title", title, "--body-file", "-")
 }

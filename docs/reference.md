@@ -50,11 +50,13 @@ release that moves to a different chart.
 
 A `.tfvars` file belongs to its own folder, or to the nearest folder above it with
 Terraform code. If some environments set a version there and others use the
-variable's default, only the files are upgraded. `.tfvars.json` files aren't read.
+variable's default, only the files are upgraded. `.tfvars.json` files work
+the same way.
 
 The map for `for_each` can be a local, a variable, or written in place, and can be
-filtered with `if`. A map that's computed, such as one made from a list, is shown
-as not checked.
+filtered with `if`. It can also be made from a list, as in
+`{ for c in local.charts : c.name => c }`. A map built any other way, such as with
+`merge`, is shown as not checked.
 
 The chart and repository can come from a variable or a local too. A shared
 module is upgraded in every stack that uses it, and the pull request lists
@@ -66,6 +68,31 @@ Known wrapper modules include `aws-ia/eks-blueprints-addon` and
 version inside isn't visible to preamend.
 
 Charts can come from HTTP repositories and OCI registries.
+
+## GitLab
+
+`--open-prs` opens merge requests with [`glab`](https://gitlab.com/gitlab-org/cli)
+when the remote is on GitLab. If your server's name doesn't contain `gitlab`, set
+`GITLAB_HOST` to it.
+
+To check merge requests, add this job. It needs no token. The report is in the job's
+log, and the merge request links to it. It doesn't post a comment.
+
+```yaml
+preamend:
+  image: golang:1.27
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+      changes: ["**/*.tf", "**/*.tfvars", "**/*.tfvars.json"]
+  variables:
+    GIT_DEPTH: 0
+  script:
+    - go run github.com/provisosecurity/preamend/cmd/preamend@latest --against "$CI_MERGE_REQUEST_DIFF_BASE_SHA" --show all > preamend.md
+    - cat preamend.md
+  artifacts:
+    expose_as: preamend report
+    paths: [preamend.md]
+```
 
 ## Private registries
 

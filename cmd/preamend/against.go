@@ -122,7 +122,7 @@ func checkout(root, commit, dir string) error {
 		meta, name, _ := strings.Cut(l, "\t") // "100644 blob <id>"
 		f := strings.Fields(meta)
 		if len(f) != 3 || !strings.HasPrefix(f[0], "100") || !filepath.IsLocal(name) ||
-			!strings.HasSuffix(name, ".tf") && !strings.HasSuffix(name, ".tfvars") {
+			!upgrade.IsTerraform(name) {
 			continue
 		}
 		ids.WriteString(f[2] + "\n")

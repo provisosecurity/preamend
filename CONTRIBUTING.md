@@ -9,7 +9,7 @@ the approach.
 
 ## Good places to start
 
-- Open merge requests on GitLab
+- Comment on GitLab merge requests, as the GitHub Action does
 
 ## Working on the code
 

@@ -29,8 +29,8 @@ func found(t *testing.T, files map[string]string) (map[string]string, []Skip) {
 		}
 		keys[r.Key()] = true
 		src, _ := os.ReadFile(r.File)
-		got, err := VersionChange(r, "9.9.9").Apply(append([]byte("# new\n"), src...))
-		want := "# new\n" + string(src[:r.VersionAt[0]]) + "9.9.9" + string(src[r.VersionAt[1]:])
+		got, err := VersionChange(r, "9.9.9").Apply(append([]byte("\n"), src...))
+		want := "\n" + string(src[:r.VersionAt[0]]) + "9.9.9" + string(src[r.VersionAt[1]:])
 		if err != nil || string(got) != want {
 			t.Errorf("%s: %v\n%s", r.Address(), err, got)
 		}
@@ -69,8 +69,17 @@ func TestForEach(t *testing.T) {
 		"m/main.tf":  "variable \"charts\" {}\n" + strings.Replace(release, "FOR", "var.charts", 1),
 		"s1/main.tf": backend + "module \"m\" {\n  source = \"../m\"\n  charts = { p = { repo = \"https://p.example\", version = \"3.0.0\", values = \"\" }, q = { repo = \"https://q.example\", version = \"3.1.0\", values = \"\" } }\n}\n",
 		"s2/main.tf": backend + "module \"m\" {\n  source = \"../m\"\n  charts = { p = { repo = \"https://p.example\", version = \"3.2.0\", values = \"\" } }\n}\n",
+		// A map made from a list.
+		"l/main.tf": backend + strings.Replace(release, "FOR", "local.by_name", 1) + `locals {
+  by_name = { for c in local.list : c.name => c if c.name != "z" }
+  list = [
+    { name = "one", repo = "https://one.example", version = "5.0.0", values = "k: 1" },
+    { name = "two", repo = "https://two.example", version = "5.0.0", values = "" },
+  ]
+}
+`,
 		// Computed, so not readable.
-		"c/main.tf": backend + strings.Replace(release, "FOR", `{ for c in var.list : c.name => c }`, 1),
+		"c/main.tf": backend + strings.Replace(release, "FOR", `{ for c in concat(local.a, local.b) : c.name => c }`, 1),
 		// Creates one chart many times: nothing to expand.
 		"d/main.tf": backend + "resource \"helm_release\" \"same\" {\n  for_each = toset([\"a\", \"b\"])\n  chart = \"c\"\n  repository = \"https://d.example\"\n  version = \"4.0.0\"\n}\n",
 	})
@@ -81,6 +90,8 @@ func TestForEach(t *testing.T) {
 		`helm_release.this["p"] 3.0.0`:            "s1/main.tf|s1|p|p.example||m/values/p.yaml (not found)",
 		`helm_release.this["q"] 3.1.0`:            "s1/main.tf|s1|q|q.example||m/values/q.yaml (not found)",
 		`helm_release.this["p"] 3.2.0`:            "s2/main.tf|s2|p|p.example||m/values/p.yaml (not found)",
+		`helm_release.this["one"] 5.0.0`:          "l/main.tf|l|one|one.example|k|l/values/one.yaml (not found)",
+		`helm_release.this["two"] 5.0.0`:          "l/main.tf|l|two|two.example||l/values/two.yaml (not found)",
 		`helm_release.same 4.0.0`:                 "d/main.tf|d|c|d.example||",
 	}
 	if !reflect.DeepEqual(got, want) {
@@ -105,6 +116,10 @@ func TestTfvars(t *testing.T) {
 		"app/main.tf":          "variable \"v\" {\n  default = \"0.1.0\"\n}\n" + release("var.v"),
 		"app/env/prod.tfvars":  "# prod\nv = \"1.0.0\"\n",
 		"app/env/stage.tfvars": "v = \"1.1.0\"\n",
+		// The same in JSON.
+		"json/main.tf":               "variable \"o\" {}\n" + release("var.o.v"),
+		"json/terraform.tfvars.json": "{\n  \"n\": [1, null],\n  \"o\": {\"v\": \"7.0.0\"}\n}\n",
+		"json/bad.tfvars.json":       "{\"o\": ",
 		// Loaded by itself, inside an object, through a module.
 		"root/main.tf":          "variable \"charts\" {}\nmodule \"m\" {\n  source = \"../m\"\n  v = var.charts.c\n}\n",
 		"root/terraform.tfvars": "charts = { c = { version = \"2.0.0\" } }\n",
@@ -123,6 +138,7 @@ func TestTfvars(t *testing.T) {
 		"helm_release.r 1.1.0": "app/env/stage.tfvars|app/env/stage.tfvars|c|a.example||",
 		"helm_release.r 2.0.0": "root/terraform.tfvars|root|c|a.example||",
 		"helm_release.r 3.0.0": "outer/main.tf||c|a.example||",
+		"helm_release.r 7.0.0": "json/terraform.tfvars.json|json|c|a.example||",
 		"helm_release.r 5.0.0": "pass/a.auto.tfvars|pass|c|a.example||",
 	}
 	if !reflect.DeepEqual(got, want) || len(skips) != 0 {

@@ -69,6 +69,7 @@ type Release struct {
 	// EachKey is the item of for_each this is, "" without one.
 	EachKey string
 	each    string // the local that stands for the for_each map
+	item    string // the key to look it up with, see inList
 	forEach hclsyntax.Expression
 
 	// fallbackVars are the variables that would replace a value read from
@@ -210,8 +211,26 @@ type attr struct {
 	fallback *attr
 }
 
+// IsTerraform reports whether Scan reads a file of this name.
+func IsTerraform(name string) bool {
+	return strings.HasSuffix(name, ".tf") || strings.HasSuffix(name, ".tfvars") || strings.HasSuffix(name, ".tfvars.json")
+}
+
 // parseBody reads what it can: part of a broken file is still useful.
 func parseBody(file string, src []byte) (*hclsyntax.Body, hcl.Diagnostics) {
+	if strings.HasSuffix(file, ".json") {
+		// JSON is also a Terraform object, so it's read as one.
+		body := &hclsyntax.Body{Attributes: hclsyntax.Attributes{}}
+		e, diags := hclsyntax.ParseExpression(src, file, hcl.InitialPos)
+		if obj, ok := e.(*hclsyntax.ObjectConsExpr); ok && !diags.HasErrors() {
+			for _, it := range obj.Items {
+				if k, ok := staticKey(it.KeyExpr); ok {
+					body.Attributes[k] = &hclsyntax.Attribute{Name: k, Expr: it.ValueExpr, SrcRange: it.ValueExpr.Range()}
+				}
+			}
+		}
+		return body, diags
+	}
 	f, diags := hclsyntax.ParseConfig(src, file, hcl.InitialPos)
 	if f != nil {
 		if b, ok := f.Body.(*hclsyntax.Body); ok {
@@ -418,8 +437,8 @@ func Scan(dir string) ([]Release, []Skip, error) {
 			return nil
 		}
 		// Not a link or the like: its target is scanned where it is.
-		isVars := strings.HasSuffix(path, ".tfvars")
-		if !isVars && !strings.HasSuffix(path, ".tf") || !d.Type().IsRegular() {
+		isVars := !strings.HasSuffix(path, ".tf")
+		if !IsTerraform(path) || !d.Type().IsRegular() {
 			return nil
 		}
 		src, err := os.ReadFile(path)

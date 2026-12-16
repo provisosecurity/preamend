@@ -1,6 +1,7 @@
 package upgrade
 
 import (
+	"cmp"
 	"os"
 	"path/filepath"
 	"slices"
@@ -159,6 +160,7 @@ func describe(e hclsyntax.Expression) string {
 type scoped struct {
 	e   hclsyntax.Expression
 	dir string
+	by  string // it's a list turned into a map by this attribute
 }
 
 // resolve finds what local.X or var.X stands for, with any .attributes after
@@ -172,7 +174,7 @@ func (w *valuesWalk) resolve(e hclsyntax.Expression) (out []scoped, ok bool) {
 	switch root {
 	case "local":
 		if x := w.f.locals[name]; x != nil {
-			out = []scoped{{x, w.dir}}
+			out = []scoped{{e: x, dir: w.dir}}
 		}
 	case "var":
 		out = w.variable(name)
@@ -197,7 +199,7 @@ func (w *valuesWalk) resolve(e hclsyntax.Expression) (out []scoped, ok bool) {
 					return nil, false
 				}
 				if v != nil {
-					next = append(next, scoped{v, o.dir})
+					next = append(next, scoped{e: v, dir: o.dir})
 				}
 			}
 		}
@@ -214,7 +216,11 @@ func (w *valuesWalk) open(s scoped) ([]scoped, bool) {
 	if w.steps++; w.steps > maxSteps {
 		return nil, false
 	}
-	s.e = simplify(s.e)
+	if e, by := simplify(s.e); by != "" {
+		s.e, s.by = e, by
+	} else {
+		s.e = e
+	}
 	if root, _ := refName(s.e); root != "var" && root != "local" {
 		return []scoped{s}, true
 	}
@@ -230,6 +236,7 @@ func (w *valuesWalk) open(s scoped) ([]scoped, bool) {
 	}
 	var out []scoped
 	for _, v := range values {
+		v.by = cmp.Or(v.by, s.by)
 		more, ok := in.open(v)
 		if !ok {
 			return nil, false
@@ -251,14 +258,14 @@ func (w *valuesWalk) variable(name string) []scoped {
 			continue
 		}
 		if a, set := c.args[name]; set {
-			out = append(out, scoped{a.expr, c.from})
+			out = append(out, scoped{e: a.expr, dir: c.from})
 		} else {
 			useDefault = true
 		}
 	}
 	if !loaded {
 		for _, x := range w.c.inTfvars(w.dir, name) {
-			out = append(out, scoped{x, w.dir})
+			out = append(out, scoped{e: x, dir: w.dir})
 		}
 		useDefault = len(out) == 0
 	}
@@ -267,7 +274,7 @@ func (w *valuesWalk) variable(name string) []scoped {
 		if d == nil || !loaded && !w.c.stacks[w.dir] && isEmpty(d) {
 			return nil
 		}
-		out = append(out, scoped{d, w.dir})
+		out = append(out, scoped{e: d, dir: w.dir})
 	}
 	return out
 }

@@ -42,7 +42,10 @@ func (c *codebase) expand(r Release) []Release {
 	var out []Release
 	for _, k := range keys {
 		x := r
-		x.EachKey = k
+		x.EachKey, x.item = k, k
+		if _, value, ok := fromList(k); ok {
+			x.EachKey = value
+		}
 		x.chartRef, x.repoRef, x.versionRef = x.sub(r.chartRef), x.sub(r.repoRef), x.sub(r.versionRef)
 		out = append(out, x)
 	}
@@ -80,7 +83,7 @@ func (r Release) sub(e hclsyntax.Expression) hclsyntax.Expression {
 		}
 		t := hcl.Traversal{hcl.TraverseRoot{Name: "local", SrcRange: at}, hcl.TraverseAttr{Name: r.each, SrcRange: at}}
 		if r.EachKey != "" {
-			t = append(t, hcl.TraverseIndex{Key: cty.StringVal(r.EachKey), SrcRange: at})
+			t = append(t, hcl.TraverseIndex{Key: cty.StringVal(r.item), SrcRange: at})
 		}
 		return &hclsyntax.ScopeTraversalExpr{Traversal: append(t, x.Traversal[2:]...), SrcRange: at}
 	}
@@ -106,7 +109,19 @@ func (c *codebase) keysOf(dir string, e hclsyntax.Expression) []string {
 	}
 	var keys []string
 	for _, v := range values {
-		obj, ok := simplify(v.e).(*hclsyntax.ObjectConsExpr)
+		if v.by != "" {
+			for _, el := range elements(v.e) {
+				k, ok := plainItem(el, v.by)
+				if !ok {
+					return nil
+				}
+				if k = inList(v.by, k); !slices.Contains(keys, k) {
+					keys = append(keys, k)
+				}
+			}
+			continue
+		}
+		obj, ok := v.e.(*hclsyntax.ObjectConsExpr)
 		if !ok {
 			return nil
 		}
@@ -125,8 +140,8 @@ func (c *codebase) keysOf(dir string, e hclsyntax.Expression) []string {
 
 // simplify removes what doesn't change the items of a map: parentheses,
 // on ? map : {}, and { for k, v in map : k => v if ... }, which only leaves
-// items out.
-func simplify(e hclsyntax.Expression) hclsyntax.Expression {
+// items out. { for c in list : c.name => c } becomes the list, and by is name.
+func simplify(e hclsyntax.Expression) (_ hclsyntax.Expression, by string) {
 	empty := func(e hclsyntax.Expression) bool {
 		o, ok := e.(*hclsyntax.ObjectConsExpr)
 		return ok && len(o.Items) == 0
@@ -154,7 +169,50 @@ func simplify(e hclsyntax.Expression) hclsyntax.Expression {
 				e = x.CollExpr
 				continue
 			}
+			if root, name := refName(x.KeyExpr); by == "" && root == x.ValVar && is(x.ValExpr, x.ValVar) && !x.Group &&
+				len(x.KeyExpr.(*hclsyntax.ScopeTraversalExpr).Traversal) == 2 {
+				e, by = x.CollExpr, name
+				continue
+			}
 		}
-		return e
+		return e, by
 	}
+}
+
+// inList is the key of a map made from a list: the item whose attribute by
+// is value. Nobody can type the zero bytes, so it's no real key.
+func inList(by, value string) string { return "\x00" + by + "\x00" + value }
+
+func fromList(key string) (by, value string, ok bool) {
+	if rest, found := strings.CutPrefix(key, "\x00"); found {
+		return strings.Cut(rest, "\x00")
+	}
+	return "", "", false
+}
+
+// elements returns the items of a list, or the values of an object.
+func elements(e hclsyntax.Expression) []hclsyntax.Expression {
+	switch x := e.(type) {
+	case *hclsyntax.TupleConsExpr:
+		return x.Exprs
+	case *hclsyntax.ObjectConsExpr:
+		var out []hclsyntax.Expression
+		for _, it := range x.Items {
+			out = append(out, it.ValueExpr)
+		}
+		return out
+	}
+	return nil
+}
+
+// plainItem returns the attribute name of object e if it's a plain string.
+func plainItem(e hclsyntax.Expression, name string) (string, bool) {
+	v, ok := item(e, name)
+	if !ok || v == nil {
+		return "", false
+	}
+	if _, quoted := v.(*hclsyntax.TemplateExpr); !quoted {
+		return "", false
+	}
+	return staticKey(v)
 }

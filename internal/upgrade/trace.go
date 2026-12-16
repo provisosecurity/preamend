@@ -28,7 +28,14 @@ func (p *Pin) String() string {
 	if p.Block == "variable" {
 		first = p.Name
 	}
-	return strings.Join(append([]string{first}, p.Path...), ".")
+	parts := []string{first}
+	for _, key := range p.Path {
+		if _, value, ok := fromList(key); ok {
+			key = value
+		}
+		parts = append(parts, key)
+	}
+	return strings.Join(parts, ".")
 }
 
 // find returns the value p points at in body.
@@ -56,7 +63,18 @@ func (p *Pin) find(src []byte, body *hclsyntax.Body) attr {
 // item returns the value of key in an object, nil if it has no such key. ok
 // is false if e isn't an object whose keys are all plain.
 func item(e hclsyntax.Expression, key string) (v hclsyntax.Expression, ok bool) {
-	obj, ok := simplify(e).(*hclsyntax.ObjectConsExpr)
+	e, _ = simplify(e)
+	if by, value, ok := fromList(key); ok {
+		for _, el := range elements(e) {
+			if k, ok := plainItem(el, by); !ok {
+				return nil, false
+			} else if k == value {
+				v = el
+			}
+		}
+		return v, elements(e) != nil
+	}
+	obj, ok := e.(*hclsyntax.ObjectConsExpr)
 	if !ok {
 		return nil, false
 	}
@@ -119,7 +137,7 @@ func (cb *codebase) resolveVersionRef(r Release) (out []Release, why string) {
 		if steps++; steps > maxSteps || len(s.pin.Path) > maxFollow {
 			return tooFar
 		}
-		s.e = simplify(s.e)
+		s.e, _ = simplify(s.e)
 		switch x := s.e.(type) {
 		case *hclsyntax.FunctionCallExpr:
 			if x.Name != "try" {
@@ -132,11 +150,11 @@ func (cb *codebase) resolveVersionRef(r Release) (out []Release, why string) {
 				}
 			}
 			return notSet
-		case *hclsyntax.ObjectConsExpr:
+		case *hclsyntax.ObjectConsExpr, *hclsyntax.TupleConsExpr:
 			if len(s.keys) == 0 {
 				return tooFar
 			}
-			v, ok := item(x, s.keys[0])
+			v, ok := item(s.e, s.keys[0])
 			if !ok {
 				return tooFar
 			}
@@ -278,7 +296,7 @@ func (cb *codebase) hop(s spot, follow func(spot) string) string {
 // withVars names the .tfvars file along with the stack, as in
 // infra/prod.tfvars, unless Terraform always loads it.
 func (cb *codebase) withVars(ins []Instance, file string) []Instance {
-	base := filepath.Base(file)
+	base := strings.TrimSuffix(filepath.Base(file), ".json")
 	if filepath.Dir(file) == cb.owner(file) && (base == "terraform.tfvars" || strings.HasSuffix(base, ".auto.tfvars")) {
 		return ins
 	}
