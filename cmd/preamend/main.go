@@ -49,6 +49,41 @@ func main() {
 	}
 }
 
+// parse reads flags wherever they are, before or after the folder, and takes
+// one folder given without --dir as the folder to scan. Go's flag package stops
+// at the first plain argument, so "preamend infra --show x" would otherwise
+// scan "." and drop --show without a word.
+func parse(fs *flag.FlagSet, args []string, dir *string) error {
+	var paths []string
+	for {
+		if err := fs.Parse(args); err != nil {
+			return err
+		}
+		args = fs.Args()
+		if len(args) == 0 {
+			break
+		}
+		paths = append(paths, args[0])
+		args = args[1:]
+	}
+	if len(paths) == 0 {
+		return nil
+	}
+	if len(paths) > 1 {
+		return fmt.Errorf("one folder at a time, got %s", strings.Join(paths, " "))
+	}
+	set := false
+	fs.Visit(func(f *flag.Flag) { set = set || f.Name == "dir" })
+	if set {
+		return fmt.Errorf("give the folder once: --dir %s or %s, not both", *dir, paths[0])
+	}
+	if fi, err := os.Stat(paths[0]); err != nil || !fi.IsDir() {
+		return fmt.Errorf("%s is not a folder: give the folder of Terraform files to scan", paths[0])
+	}
+	*dir = paths[0]
+	return nil
+}
+
 func run(args []string) error {
 	fs := flag.NewFlagSet("preamend", flag.ContinueOnError)
 	dir := fs.String("dir", ".", "directory of Terraform files to scan")
@@ -63,7 +98,7 @@ func run(args []string) error {
 	firstFlag := fs.String("first", "", "comma-separated stack path parts (e.g. stage) whose shared-module upgrades go first")
 	soak := fs.Duration("soak", 72*time.Hour, "how long the first stacks run a version before preamend promotes it to the rest")
 	showVersion := fs.Bool("version", false, "print the version")
-	if err := fs.Parse(args); err != nil {
+	if err := parse(fs, args, dir); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return nil
 		}

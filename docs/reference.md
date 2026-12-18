@@ -4,7 +4,7 @@
 
 | Option | Default | What it does |
 |---|---|---|
-| `--dir` | `.` | Folder of Terraform files to scan |
+| `--dir` | `.` | Folder of Terraform files to scan. `preamend infra` works too |
 | `--jump` | `minor` | Largest upgrade to look for: `patch`, `minor` or `major` (one major at a time) |
 | `--show CHART` | | Print one chart's pull request text (`all` for every chart) |
 | `--details` | off | Files, full addresses, and why a chart was skipped |
