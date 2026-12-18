@@ -134,7 +134,7 @@ Reports say when something couldn't be checked.
 
 **Next**, to check more of what people already have:
 
-- Trying private registries and GitLab on real servers
+- Trying GitLab on a real server (GHCR is tested)
 
 **If people ask for it:**
 
