@@ -64,6 +64,16 @@ func (p *Pin) find(src []byte, body *hclsyntax.Body) attr {
 // is false if e isn't an object whose keys are all plain.
 func item(e hclsyntax.Expression, key string) (v hclsyntax.Expression, ok bool) {
 	e, _ = simplify(e)
+	if x, isCall := e.(*hclsyntax.FunctionCallExpr); isCall && x.Name == "merge" {
+		// The last map with the key wins; one that isn't plain before it
+		// leaves the answer unknown.
+		for i := len(x.Args) - 1; i >= 0; i-- {
+			if v, ok := item(x.Args[i], key); !ok || v != nil {
+				return v, ok
+			}
+		}
+		return nil, true
+	}
 	if by, value, ok := fromList(key); ok {
 		for _, el := range elements(e) {
 			if k, ok := plainItem(el, by); !ok {
@@ -140,10 +150,14 @@ func (cb *codebase) resolveVersionRef(r Release) (out []Release, why string) {
 		s.e, _ = simplify(s.e)
 		switch x := s.e.(type) {
 		case *hclsyntax.FunctionCallExpr:
-			if x.Name != "try" {
+			args := slices.Clone(x.Args)
+			switch {
+			case x.Name == "merge" && len(s.keys) > 0:
+				slices.Reverse(args) // the last map with the key wins
+			case x.Name != "try":
 				return tooFar
 			}
-			for _, a := range x.Args {
+			for _, a := range args {
 				s.e = a
 				if why := follow(s); why != notSet {
 					return why

@@ -134,7 +134,6 @@ Reports say when something couldn't be checked.
 
 **Next**, to check more of what people already have:
 
-- `for_each` maps built with functions such as `merge`
 - Trying private registries and GitLab on real servers
 
 **If people ask for it:**

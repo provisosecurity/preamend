@@ -78,6 +78,14 @@ func TestForEach(t *testing.T) {
   ]
 }
 `,
+		// Maps merged, the later one winning.
+		"g/main.tf": backend + strings.Replace(release, "FOR", `merge(local.base, { y = { repo = "https://y.example", version = "6.2.0", values = "" } })`, 1) + `locals {
+  base = {
+    y = { repo = "https://y.example", version = "6.0.0", values = "" }
+    w = { repo = "https://w.example", version = "6.1.0", values = "" }
+  }
+}
+`,
 		// Computed, so not readable.
 		"c/main.tf": backend + strings.Replace(release, "FOR", `{ for c in concat(local.a, local.b) : c.name => c }`, 1),
 		// Creates one chart many times: nothing to expand.
@@ -92,6 +100,8 @@ func TestForEach(t *testing.T) {
 		`helm_release.this["p"] 3.2.0`:            "s2/main.tf|s2|p|p.example||m/values/p.yaml (not found)",
 		`helm_release.this["one"] 5.0.0`:          "l/main.tf|l|one|one.example|k|l/values/one.yaml (not found)",
 		`helm_release.this["two"] 5.0.0`:          "l/main.tf|l|two|two.example||l/values/two.yaml (not found)",
+		`helm_release.this["y"] 6.2.0`:            "g/main.tf|g|y|y.example||g/values/y.yaml (not found)",
+		`helm_release.this["w"] 6.1.0`:            "g/main.tf|g|w|w.example||g/values/w.yaml (not found)",
 		`helm_release.same 4.0.0`:                 "d/main.tf|d|c|d.example||",
 	}
 	if !reflect.DeepEqual(got, want) {

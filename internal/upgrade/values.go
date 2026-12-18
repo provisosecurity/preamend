@@ -229,6 +229,9 @@ func (w *valuesWalk) open(s scoped) ([]scoped, bool) {
 	} else {
 		s.e = e
 	}
+	if x, ok := s.e.(*hclsyntax.FunctionCallExpr); ok && x.Name == "merge" && s.by == "" {
+		return w.merge(x, s.dir)
+	}
 	if root, _ := refName(s.e); root != "var" && root != "local" {
 		return []scoped{s}, true
 	}
@@ -253,6 +256,81 @@ func (w *valuesWalk) open(s scoped) ([]scoped, bool) {
 	}
 	w.steps = in.steps
 	return out, true
+}
+
+// merge opens merge(a, b, ...) into one map for each set of values its
+// arguments can have. A later key replaces an earlier one, as in Terraform.
+// The items must come from one folder, which their values are read in.
+func (w *valuesWalk) merge(call *hclsyntax.FunctionCallExpr, dir string) ([]scoped, bool) {
+	maps := []scoped{{e: &hclsyntax.ObjectConsExpr{SrcRange: call.Range()}, dir: dir}}
+	for _, a := range call.Args {
+		values, ok := w.open(scoped{e: a, dir: dir})
+		if !ok || len(maps)*len(values) > maxMerges {
+			return nil, false
+		}
+		var next []scoped
+		for _, m := range maps {
+			for _, v := range values {
+				items, ok := mapItems(v)
+				if !ok {
+					return nil, false
+				}
+				merged := slices.Clone(m.e.(*hclsyntax.ObjectConsExpr).Items)
+				if len(items) > 0 && len(merged) > 0 && v.dir != m.dir {
+					return nil, false
+				}
+				for _, it := range items {
+					k, _ := staticKey(it.KeyExpr)
+					merged = slices.DeleteFunc(merged, func(o hclsyntax.ObjectConsItem) bool {
+						old, _ := staticKey(o.KeyExpr)
+						return old == k
+					})
+					merged = append(merged, it)
+				}
+				at := m.dir
+				if len(m.e.(*hclsyntax.ObjectConsExpr).Items) == 0 {
+					at = v.dir
+				}
+				next = append(next, scoped{e: &hclsyntax.ObjectConsExpr{Items: merged, SrcRange: call.Range()}, dir: at})
+			}
+		}
+		maps = next
+	}
+	return maps, true
+}
+
+// maxMerges caps the maps a merge can stand for: one per combination of
+// the values of its arguments.
+const maxMerges = 64
+
+// mapItems returns the items of a map, with plain keys. A map made from a
+// list gets the attribute it was made by as its keys.
+func mapItems(m scoped) ([]hclsyntax.ObjectConsItem, bool) {
+	if m.by != "" {
+		t, ok := m.e.(*hclsyntax.TupleConsExpr)
+		if !ok {
+			return nil, false
+		}
+		var out []hclsyntax.ObjectConsItem
+		for _, el := range t.Exprs {
+			k, ok := plainItem(el, m.by)
+			if !ok {
+				return nil, false
+			}
+			out = append(out, hclsyntax.ObjectConsItem{KeyExpr: &hclsyntax.LiteralValueExpr{Val: cty.StringVal(k), SrcRange: el.Range()}, ValueExpr: el})
+		}
+		return out, true
+	}
+	obj, ok := m.e.(*hclsyntax.ObjectConsExpr)
+	if !ok {
+		return nil, false
+	}
+	for _, it := range obj.Items {
+		if _, ok := staticKey(it.KeyExpr); !ok {
+			return nil, false
+		}
+	}
+	return obj.Items, true
 }
 
 // variable returns the values var.name can have here, or nil if one of them

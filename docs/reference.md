@@ -55,8 +55,9 @@ the same way.
 
 The map for `for_each` can be a local, a variable, or written in place, and can be
 filtered with `if`. It can also be made from a list, as in
-`{ for c in local.charts : c.name => c }`. A map built any other way, such as with
-`merge`, is shown as not checked.
+`{ for c in local.charts : c.name => c }`, or merged from such maps with `merge`,
+where a later map's key replaces an earlier one. A map built any other way, or a
+`merge` with an argument it can't read, is shown as not checked.
 
 The chart and repository can come from a variable or a local too. A shared
 module is upgraded in every stack that uses it, and the pull request lists
@@ -126,9 +127,10 @@ reads:
 In a `dynamic "set"` or `dynamic "set_sensitive"` block, preamend reads the
 names when its `for_each` is a map or list it can find as above, and the
 `name` is the key, an attribute of the item, or text around them, such as
-`"ingress.${set.key}"`. A custom `iterator` works too. If any name can't be
-worked out, for example a `for_each` built with `merge(...)`, the block is
-listed as not read.
+`"ingress.${set.key}"`. A custom `iterator` works too, and so does a `for_each`
+built with `merge(...)`. If any name can't be worked out, for example because a
+`merge` argument is set by whoever uses the module, the block is listed as not
+read.
 
 When an upgrade changes only some stacks, only those stacks' settings are
 checked. A variable nothing in the folder sets is listed as not read.

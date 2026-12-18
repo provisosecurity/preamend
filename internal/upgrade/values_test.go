@@ -284,6 +284,30 @@ func TestDynamicSet(t *testing.T) {
   }
 }
 `, "p.l.on p.m.on", "", ""},
+		{"merged", `dynamic "set" {
+  for_each = merge({ q = 1, r = 2 }, { r = false })
+  content {
+    name  = set.key
+    value = set.value
+  }
+}
+`, "q r", "r", ""},
+		{"merged_refs", `dynamic "set" {
+  for_each = merge(local.more, var.settings, true ? { t = 1 } : {})
+  content {
+    name  = set.key
+    value = set.value
+  }
+}
+`, "d.e f s t", "", ""},
+		{"merged_unknown", `dynamic "set" {
+  for_each = merge(local.more, data.x.y)
+  content {
+    name  = set.key
+    value = set.value
+  }
+}
+`, "", "", "dynamic set blocks"},
 		{"unknown", `dynamic "set" {
   for_each = data.x.y
   content {
@@ -295,7 +319,7 @@ func TestDynamicSet(t *testing.T) {
 	}
 	files := map[string]string{
 		"vars.tf": "variable \"settings\" {\n  default = { \"d.e\" = 1, f = \"x\" }\n}\n" +
-			"locals {\n  sets = [{ name = \"g\", value = \"false\" }, { name = \"h.i\", value = 1 }]\n}\n",
+			"locals {\n  more = { s = 1, f = 2 }\n  sets = [{ name = \"g\", value = \"false\" }, { name = \"h.i\", value = 1 }]\n}\n",
 		"main.tf": "",
 	}
 	for _, c := range cases {
