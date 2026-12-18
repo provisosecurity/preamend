@@ -237,3 +237,92 @@ resource "helm_release" "loop" {
 		}
 	}
 }
+
+func TestDynamicSet(t *testing.T) {
+	release := func(name, block string) string {
+		return "resource \"helm_release\" \"" + name + "\" {\n  repository = \"https://a.example\"\n  chart = \"c\"\n  version = \"1.0.0\"\n" + block + "}\n"
+	}
+	cases := []struct{ name, block, keys, off, unread string }{
+		{"literal", `dynamic "set" {
+  for_each = { "a.b" = 1, "c" = false }
+  content {
+    name  = set.key
+    value = set.value
+  }
+}
+`, "a.b c", "c", ""},
+		{"default", `dynamic "set_sensitive" {
+  for_each = var.settings
+  content {
+    name  = set_sensitive.key
+    value = set_sensitive.value
+  }
+}
+`, "d.e f", "", ""},
+		{"objects", `dynamic "set" {
+  for_each = local.sets
+  content {
+    name  = set.value.name
+    value = set.value.value
+  }
+}
+`, "g h.i", "g", ""},
+		{"iterator", `dynamic "set" {
+  for_each = { "j.k" = 1 }
+  iterator = s
+  content {
+    name  = s.key
+    value = s.value
+  }
+}
+`, "j.k", "", ""},
+		{"interpolated", `dynamic "set" {
+  for_each = { l = 1, m = 2 }
+  content {
+    name  = "p.${set.key}.on"
+    value = set.value
+  }
+}
+`, "p.l.on p.m.on", "", ""},
+		{"unknown", `dynamic "set" {
+  for_each = data.x.y
+  content {
+    name  = set.key
+    value = set.value
+  }
+}
+`, "", "", "dynamic set blocks"},
+	}
+	files := map[string]string{
+		"vars.tf": "variable \"settings\" {\n  default = { \"d.e\" = 1, f = \"x\" }\n}\n" +
+			"locals {\n  sets = [{ name = \"g\", value = \"false\" }, { name = \"h.i\", value = 1 }]\n}\n",
+		"main.tf": "",
+	}
+	for _, c := range cases {
+		files["main.tf"] += release(c.name, c.block)
+	}
+	rs, _, err := Scan(writeTree(t, files))
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]Release{}
+	for _, r := range rs {
+		got[r.Name] = r
+	}
+	for _, c := range cases {
+		r, ok := got[c.name]
+		if !ok {
+			t.Errorf("%s: not found", c.name)
+			continue
+		}
+		if k := strings.Join(r.ValueKeys, " "); k != c.keys {
+			t.Errorf("%s: keys %q, want %q", c.name, k, c.keys)
+		}
+		if o := strings.Join(r.Off, " "); o != c.off {
+			t.Errorf("%s: off %q, want %q", c.name, o, c.off)
+		}
+		if u := strings.Join(r.ValuesUnread, "; "); u != c.unread {
+			t.Errorf("%s: unread %q, want %q", c.name, u, c.unread)
+		}
+	}
+}

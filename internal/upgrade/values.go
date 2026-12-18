@@ -30,7 +30,7 @@ func (c *codebase) valueKeys(r Release) (keys, on, unread []string) {
 			continue
 		}
 		for _, in := range b.Body.Blocks {
-			if in.Type == "dynamic" && len(in.Labels) == 1 && (in.Labels[0] == "set" || in.Labels[0] == "set_sensitive") {
+			if in.Type == "dynamic" && len(in.Labels) == 1 && (in.Labels[0] == "set" || in.Labels[0] == "set_sensitive") && !w.dynamicSet(in) {
 				w.unread = append(w.unread, "dynamic "+in.Labels[0]+" blocks")
 			}
 		}
@@ -186,9 +186,20 @@ func (w *valuesWalk) resolve(e hclsyntax.Expression) (out []scoped, ok bool) {
 	if !ok {
 		return nil, false
 	}
+	if out, ok = w.into(out, keys); !ok {
+		return nil, false
+	}
+	if len(keys) == 0 && strings.HasPrefix(name, "for_each ") && len(out) == 1 {
+		return w.open(out[0])
+	}
+	return out, true
+}
+
+// into follows keys inside every one of values.
+func (w *valuesWalk) into(values []scoped, keys []string) ([]scoped, bool) {
 	for _, key := range keys {
 		var next []scoped
-		for _, s := range out {
+		for _, s := range values {
 			open, ok := w.open(s)
 			if !ok {
 				return nil, false
@@ -203,12 +214,9 @@ func (w *valuesWalk) resolve(e hclsyntax.Expression) (out []scoped, ok bool) {
 				}
 			}
 		}
-		out = next // an attribute that's left out is null: nothing to read
+		values = next // an attribute that's left out is null: nothing to read
 	}
-	if len(keys) == 0 && strings.HasPrefix(name, "for_each ") && len(out) == 1 {
-		return w.open(out[0])
-	}
-	return out, true
+	return values, true
 }
 
 // open follows s while it's only a reference to the object meant.

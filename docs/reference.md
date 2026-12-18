@@ -123,7 +123,12 @@ reads:
 - any of these behind a variable: what each module call passes, the variable's
   default, or what `.tfvars` files set
 
-Settings in a `dynamic "set"` block are listed as not read.
+In a `dynamic "set"` or `dynamic "set_sensitive"` block, preamend reads the
+names when its `for_each` is a map or list it can find as above, and the
+`name` is the key, an attribute of the item, or text around them, such as
+`"ingress.${set.key}"`. A custom `iterator` works too. If any name can't be
+worked out, for example a `for_each` built with `merge(...)`, the block is
+listed as not read.
 
 When an upgrade changes only some stacks, only those stacks' settings are
 checked. A variable nothing in the folder sets is listed as not read.
